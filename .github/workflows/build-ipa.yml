@@ -1,4 +1,4 @@
-name: NxNative - NX2Apple Updated IPA Builder
+Name: NxNative - NX2Apple Updated IPA Builder
 
 on:
   workflow_dispatch:
@@ -40,6 +40,14 @@ jobs:
     timeout-minutes: 360
 
     steps:
+      - name: Free up disk space before build
+        shell: bash
+        run: |
+          sudo rm -rf /Applications/Xcode_15*.app /Applications/Xcode_14*.app || true
+          sudo rm -rf /Users/runner/Library/Developer/CoreSimulator/Volumes/* || true
+          sudo rm -rf /Users/runner/hostedtoolcache/Android || true
+          df -h
+
       - name: Checkout BC fallback version (nxnative-nobc)
         if: inputs.device == 'A16 / M2 or older (BC fallback - nxnative-nobc)'
         uses: actions/checkout@v4
@@ -172,6 +180,7 @@ jobs:
             download_file "$MOD_URL" "$WORK/mod.zip"
             mkdir -p "$WORK/mod_extracted"
             unar -o "$WORK/mod_extracted" "$WORK/mod.zip"
+            rm -f "$WORK/mod.zip"
             echo "Mod extracted successfully."
           else
             echo "No MOD_URL configured; skipping mod."
@@ -257,6 +266,9 @@ jobs:
           proc("update")
           proc("dlc")
           PY
+
+          rm -rf "$RUNNER_TEMP/nxnative/"*.download "$RUNNER_TEMP/nxnative/extracted-"*
+          df -h
 
       - name: Update shader toolchain lock and header
         continue-on-error: true
@@ -398,7 +410,7 @@ jobs:
           fi
 
           python - "$WORK" "$OUTPUT" \
-            "${MOD_TITLE_ID:-0100A250097F0000}" \
+            "${MOD_TITLE_ID:-0100AD80208A8000}" \
             "${PERF_PRESET:-}" <<'PY'
           import os
           import shutil
@@ -408,7 +420,7 @@ jobs:
 
           work = Path(sys.argv[1])
           ipa_path = Path(sys.argv[2])
-          tid = (sys.argv[3] or "0100A250097F0000").strip()
+          tid = (sys.argv[3] or "0100AD80208A8000").strip()
           preset = sys.argv[4]
           mod_dir = work / "mod_extracted"
 
@@ -426,7 +438,7 @@ jobs:
           )
           joined = "\n".join(env_lines)
           if "DM_ALIAS_SIZE=" not in joined:
-              env_lines.append("DM_ALIAS_SIZE=0xA00000000")
+              env_lines.append("DM_ALIAS_SIZE=0x200000000")
           if has_mod and "DM_MODS_DIR=" not in joined:
               env_lines.append("DM_MODS_DIR=mods")
 
@@ -517,4 +529,4 @@ jobs:
         shell: bash
         run: |
           rm -rf "$RUNNER_TEMP/nxnative" "$RUNNER_TEMP/GameFiles"
-
+          
