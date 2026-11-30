@@ -1,4 +1,4 @@
-Name: NxNative - NX2Apple Updated IPA Builder
+name: NxNative - NX2Apple Updated IPA Builder
 
 on:
   workflow_dispatch:
