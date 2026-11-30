@@ -20,7 +20,7 @@ on:
         description: "Title ID for mods/env injection"
         required: false
         type: string
-        default: "0100A250097F0000"
+        default: "0100AD80208A8000"
       performance_preset:
         description: "NX2Apple env.txt preset"
         required: true
