@@ -81,8 +81,7 @@ jobs:
           xcodebuild -downloadComponent MetalToolchain || true
           brew install xcodegen zstd spirv-cross unar glslang
           python -m pip install --upgrade pip
-          python -m pip install \
-            lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown
+          python -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown
 
       - name: Download game files, mod, and keys
         env:
@@ -97,61 +96,46 @@ jobs:
           WORK="$RUNNER_TEMP/nxnative"
           mkdir -p "$WORK"
 
+          cat << 'EOF' > "$WORK/dl.py"
+          import re, sys, subprocess
+          from urllib.parse import urlparse, parse_qs
+
+          url = sys.argv[1].strip()
+          out = sys.argv[2]
+          parsed = urlparse(url)
+          query = parse_qs(parsed.query)
+          fid = None
+
+          if parsed.netloc.lower() in ("drive.google.com", "www.drive.google.com"):
+              m = re.search(r"/file/d/([^/]+)", parsed.path)
+              if m:
+                  fid = m.group(1)
+              elif query.get("id"):
+                  fid = query["id"][0]
+
+          if not fid and re.fullmatch(r"[-A-Za-z0-9_]{20,}", url):
+              fid = url
+
+          if fid:
+              subprocess.run(["gdown", fid, "-O", out], check=True)
+          else:
+              subprocess.run(["curl", "-fL", "--retry", "3", "--retry-delay", "2", "-A", "Mozilla/5.0", url, "-o", out], check=True)
+          EOF
+
           download_file() {
             local url="$1"
             local output="$2"
-            local file_id
-
             if [[ -z "${url:-}" ]]; then
               echo "::error::A required download URL is empty."
               exit 1
             fi
-
             url="$(echo "$url" | tr -d '[:space:]')"
-
-            file_id="$(python - "$url" <<'PY'
-          import re
-          import sys
-          from urllib.parse import urlparse, parse_qs
-
-          url = sys.argv[1].strip()
-          parsed = urlparse(url)
-          query = parse_qs(parsed.query)
-          file_id = None
-
-          if parsed.netloc.lower() in (
-              "drive.google.com",
-              "www.drive.google.com",
-          ):
-              match = re.search(r"/file/d/([^/]+)", parsed.path)
-              if match:
-                  file_id = match.group(1)
-              elif query.get("id"):
-                  file_id = query["id"][0]
-
-          if not file_id and re.fullmatch(
-              r"[-A-Za-z0-9_]{20,}", url
-          ):
-              file_id = url
-
-          print(file_id or "")
-          PY
-          )"
-
             echo "Downloading $(basename "$output")..."
-            if [[ -n "$file_id" ]]; then
-              gdown "$file_id" -O "$output"
-            else
-              curl -fL --retry 3 --retry-delay 2 \
-                -A "Mozilla/5.0" \
-                "$url" -o "$output"
-            fi
-
+            python "$WORK/dl.py" "$url" "$output"
             if [[ ! -s "$output" ]]; then
               echo "::error::Downloaded file is empty."
               exit 1
             fi
-
             file "$output"
           }
 
@@ -160,20 +144,14 @@ jobs:
           if [[ -n "${KEYS_URL:-}" ]]; then
             download_file "$KEYS_URL" "$WORK/prod.keys"
             chmod 600 "$WORK/prod.keys"
-          else
-            echo "No KEYS_URL configured."
           fi
 
           if [[ -n "${UPDATE_URL:-}" ]]; then
             download_file "$UPDATE_URL" "$WORK/update.download"
-          else
-            echo "No UPDATE_URL configured; skipping update."
           fi
 
           if [[ -n "${DLC_URL:-}" ]]; then
             download_file "$DLC_URL" "$WORK/dlc.download"
-          else
-            echo "No DLC_URL configured; skipping DLC."
           fi
 
           if [[ -n "${MOD_URL:-}" ]]; then
@@ -182,8 +160,6 @@ jobs:
             unar -o "$WORK/mod_extracted" "$WORK/mod.zip"
             rm -f "$WORK/mod.zip"
             echo "Mod extracted successfully."
-          else
-            echo "No MOD_URL configured; skipping mod."
           fi
 
       - name: Extract archives or prepare game packages
@@ -194,10 +170,8 @@ jobs:
           GAME_DIR="$RUNNER_TEMP/GameFiles"
           mkdir -p "$GAME_DIR"
 
-          python - "$WORK" "$GAME_DIR" <<'PY'
-          import shutil
-          import subprocess
-          import sys
+          cat << 'EOF' > "$WORK/prep.py"
+          import shutil, subprocess, sys
           from pathlib import Path
 
           work = Path(sys.argv[1])
@@ -223,14 +197,8 @@ jobs:
               if is_rar or is_zip:
                   edir = work / f"extracted-{label}"
                   edir.mkdir(parents=True, exist_ok=True)
-                  subprocess.run(
-                      ["unar", "-o", str(edir), str(src)],
-                      check=True,
-                  )
-                  pkgs = sorted(
-                      p for p in edir.rglob("*")
-                      if p.is_file() and p.suffix.lower() in exts
-                  )
+                  subprocess.run(["unar", "-o", str(edir), str(src)], check=True)
+                  pkgs = sorted(p for p in edir.rglob("*") if p.is_file() and p.suffix.lower() in exts)
                   if pkgs:
                       for p in pkgs:
                           add_pkg(p, label)
@@ -241,23 +209,11 @@ jobs:
                           for sub in ("exefs", "romfs"):
                               s = root / sub
                               if s.exists():
-                                  shutil.copytree(
-                                      s, game_dir / sub,
-                                      dirs_exist_ok=True,
-                                  )
+                                  shutil.copytree(s, game_dir / sub, dirs_exist_ok=True)
                       else:
-                          raise SystemExit(
-                              f"No valid packages in {label}"
-                          )
+                          raise SystemExit(f"No valid packages in {label}")
               else:
-                  if sig[:4] == b"PFS0":
-                      ext = ".nsp"
-                  elif sig[:4] == b"HEAD":
-                      ext = ".xci"
-                  elif sig[:3] == b"NUP":
-                      ext = ".nup"
-                  else:
-                      ext = ".nsp"
+                  ext = ".xci" if sig[:4] == b"HEAD" else (".nup" if sig[:3] == b"NUP" else ".nsp")
                   dst = game_dir / f"{label}{ext}"
                   shutil.copy2(src, dst)
                   print(f"Added direct: {dst.name}")
@@ -265,9 +221,10 @@ jobs:
           proc("game")
           proc("update")
           proc("dlc")
-          PY
+          EOF
 
-          rm -rf "$RUNNER_TEMP/nxnative/"*.download "$RUNNER_TEMP/nxnative/extracted-"*
+          python "$WORK/prep.py" "$WORK" "$GAME_DIR"
+          rm -rf "$WORK/"*.download "$WORK/extracted-"*
           df -h
 
       - name: Update shader toolchain lock and header
@@ -283,4 +240,193 @@ jobs:
 
       - name: Build unsigned IPA
         env:
-        
+          ALLOW_OTHER_METAL: "1"
+          PROFILE_ID: ${{ inputs.profile_id }}
+          MOD_TITLE_ID: ${{ inputs.mod_title_id }}
+          PERF_PRESET: ${{ inputs.performance_preset }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          OUTPUT="$RUNNER_TEMP/NxNative.ipa"
+
+          cat << 'EOF' > "$WORK/patch.py"
+          import re
+          from pathlib import Path
+
+          bad = (
+              "reactiveMaskTextureUsage", "reactiveTextureUsage",
+              "colorContentOffsetX", "colorContentOffsetY",
+              "depthContentOffsetX", "depthContentOffsetY",
+              "motionContentOffsetX", "motionContentOffsetY",
+              "reactiveMaskContentOffsetX", "reactiveMaskContentOffsetY",
+              "outputOffsetX", "outputOffsetY",
+          )
+
+          for path in Path(".").rglob("nvn_mtl.m"):
+              lines = path.read_text(errors="replace").splitlines(keepends=True)
+              changed, out = False, []
+              for line in lines:
+                  st = line.lstrip()
+                  if "else u = sc.reactiveTextureUsage;" in line:
+                      ind = line[: len(line) - len(st)]
+                      out.append(f"{ind}u = sc.reactiveTextureUsage;\n")
+                      changed = True
+                  elif any(t in line for t in bad) and not st.startswith("//"):
+                      out.append("// " + line)
+                      changed = True
+                  else:
+                      out.append(line)
+              if changed:
+                  path.write_text("".join(out))
+                  print(f"Patched {path}")
+
+          for path in Path(".").rglob("DmGamepad.m"):
+              lines = path.read_text(errors="replace").splitlines(keepends=True)
+              changed, out = False, []
+              for line in lines:
+                  if "deviceMotionBody" in line and not line.lstrip().startswith("//"):
+                      out.append("// " + line)
+                      changed = True
+                  else:
+                      out.append(line)
+              if changed:
+                  path.write_text("".join(out))
+                  print(f"Patched {path}")
+
+          ios_root = Path("dm/ios") if Path("dm/ios").exists() else Path(".")
+          pat = re.compile(r"^(\s*)(.+\.alpha\s*=\s*)(0\.[6-9]\d*|1\.0+)(\s*;.*)$")
+          keys = ("touch", "pad", "overlay", "btn")
+          for path in ios_root.rglob("*.m"):
+              if path.name == "nvn_mtl.m":
+                  continue
+              text = path.read_text(errors="replace")
+              if "UIButton" not in text and "touch" not in text.lower():
+                  continue
+              lines = text.splitlines(keepends=True)
+              changed, out = False, []
+              for line in lines:
+                  m = pat.match(line)
+                  if m and any(k in line.lower() for k in keys):
+                      out.append(f"{m.group(1)}{m.group(2)}0.38{m.group(4)}\n")
+                      changed = True
+                  else:
+                      out.append(line)
+              if changed:
+                  path.write_text("".join(out))
+                  print(f"Polished touch UI in {path}")
+          EOF
+
+          python "$WORK/patch.py"
+
+          CMD=(python3 scripts/build_ipa_from_nsp.py "$GAME_DIR" -o "$OUTPUT" --allow-other-metal)
+          if [[ -s "$WORK/prod.keys" ]]; then
+            CMD+=(-k "$WORK/prod.keys")
+          fi
+          if [[ -n "${PROFILE_ID:-}" ]]; then
+            CMD+=(--profile "$PROFILE_ID")
+          fi
+
+          "${CMD[@]}"
+          rm -rf "$GAME_DIR"
+          df -h
+
+          if [[ ! -s "$OUTPUT" ]]; then
+            echo "::error::IPA build did not produce an output file."
+            exit 1
+          fi
+
+          cat << 'EOF' > "$WORK/inject.py"
+          import sys, zipfile
+          from pathlib import Path
+
+          work = Path(sys.argv[1])
+          ipa_path = Path(sys.argv[2])
+          tid = (sys.argv[3] or "0100AD80208A8000").strip()
+          preset = sys.argv[4]
+          mod_dir = work / "mod_extracted"
+
+          has_mod = mod_dir.exists() and any(mod_dir.rglob("*"))
+          existing_env = ""
+          if has_mod:
+              for cand in mod_dir.rglob("env.txt"):
+                  existing_env = cand.read_text(errors="replace").strip()
+                  break
+
+          env_lines = existing_env.splitlines() if existing_env else []
+          joined = "\n".join(env_lines)
+          if "DM_ALIAS_SIZE=" not in joined:
+              env_lines.append("DM_ALIAS_SIZE=0x200000000")
+          if has_mod and "DM_MODS_DIR=" not in joined:
+              env_lines.append("DM_MODS_DIR=mods")
+
+          if "Balanced" in preset:
+              if "DM_OPMODE=" not in joined:
+                  env_lines.append("DM_OPMODE=0")
+              if "DM_RENDER_SCALE=" not in joined:
+                  env_lines.append("DM_RENDER_SCALE=0.85")
+          elif "Low RAM Saver" in preset:
+              if "DM_OPMODE=" not in joined:
+                  env_lines.append("DM_OPMODE=0")
+              if "DM_RENDER_SCALE=" not in joined:
+                  env_lines.append("DM_RENDER_SCALE=0.65")
+              if "DM_FPS_TARGET=" not in joined:
+                  env_lines.append("DM_FPS_TARGET=30")
+
+          env_txt = "\n".join(l.strip() for l in env_lines if l.strip()) + "\n"
+
+          with zipfile.ZipFile(ipa_path, "r") as zf:
+              app_dirs = sorted({
+                  n.split("/")[1]
+                  for n in zf.namelist()
+                  if n.startswith("Payload/") and n.count("/") >= 2 and n.split("/")[1].endswith(".app")
+              })
+
+          if app_dirs:
+              app_prefix = f"Payload/{app_dirs[0]}"
+              with zipfile.ZipFile(ipa_path, "a", compression=zipfile.ZIP_DEFLATED) as zf:
+                  zf.writestr(f"{app_prefix}/env.txt", env_txt)
+                  print(f"Injected env.txt:\n{env_txt.strip()}")
+
+                  if has_mod:
+                      for item in mod_dir.rglob("*"):
+                          if item.is_file() and item.name != "env.txt":
+                              rel = item.relative_to(mod_dir)
+                              zf.write(item, f"{app_prefix}/mods/{tid}/{rel.as_posix()}")
+                      print(f"Injected mods into {app_prefix}/mods/{tid}")
+              print("Updated IPA in-place successfully.")
+          EOF
+
+          python "$WORK/inject.py" "$WORK" "$OUTPUT" "${MOD_TITLE_ID:-0100AD80208A8000}" "${PERF_PRESET:-}"
+          rm -rf "$WORK/mod_extracted"
+          echo "IPA successfully created: $OUTPUT"
+          ls -lh "$OUTPUT"
+
+      - name: Upload IPA
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NxNative-IPA-${{ inputs.device == 'A16 / M2 or older (BC fallback - nxnative-nobc)' && 'BC-Fallback' || 'Standard' }}
+          path: ${{ runner.temp }}/NxNative.ipa
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload build logs if available
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NxNative-Build-Logs
+          path: |
+            ${{ runner.temp }}/GameFiles/*_build/logs/
+            ${{ runner.temp }}/GameFiles/*_survey/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Clean up downloaded files and keys
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/nxnative" "$RUNNER_TEMP/GameFiles"
+
