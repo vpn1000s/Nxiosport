@@ -338,13 +338,14 @@ jobs:
           fi
 
           cat << 'EOF' > "$WORK/inject.py"
-          import sys, zipfile
+          import plistlib, shutil, sys, tempfile, zipfile
           from pathlib import Path
 
           work = Path(sys.argv[1])
           ipa_path = Path(sys.argv[2])
           tid = (sys.argv[3] or "0100AD80208A8000").strip()
           preset = sys.argv[4]
+          suffix = " BY GAMEDONG"
           mod_dir = work / "mod_extracted"
 
           has_mod = mod_dir.exists() and any(mod_dir.rglob("*"))
@@ -376,26 +377,65 @@ jobs:
 
           env_txt = "\n".join(l.strip() for l in env_lines if l.strip()) + "\n"
 
-          with zipfile.ZipFile(ipa_path, "r") as zf:
-              app_dirs = sorted({
-                  n.split("/")[1]
-                  for n in zf.namelist()
-                  if n.startswith("Payload/") and n.count("/") >= 2 and n.split("/")[1].endswith(".app")
-              })
+          with tempfile.TemporaryDirectory() as tmpdir:
+              tmp_path = Path(tmpdir)
+              with zipfile.ZipFile(ipa_path, "r") as zf:
+                  zf.extractall(tmp_path)
 
-          if app_dirs:
-              app_prefix = f"Payload/{app_dirs[0]}"
-              with zipfile.ZipFile(ipa_path, "a", compression=zipfile.ZIP_DEFLATED) as zf:
-                  zf.writestr(f"{app_prefix}/env.txt", env_txt)
+              app_dirs = sorted(tmp_path.glob("Payload/*.app"))
+              if app_dirs:
+                  app_dir = app_dirs[0]
+
+                  # Inject env.txt
+                  (app_dir / "env.txt").write_text(env_txt, encoding="utf-8")
                   print(f"Injected env.txt:\n{env_txt.strip()}")
 
+                  # Inject mods
                   if has_mod:
+                      mods_dst = app_dir / "mods" / tid
+                      mods_dst.mkdir(parents=True, exist_ok=True)
                       for item in mod_dir.rglob("*"):
                           if item.is_file() and item.name != "env.txt":
                               rel = item.relative_to(mod_dir)
-                              zf.write(item, f"{app_prefix}/mods/{tid}/{rel.as_posix()}")
-                      print(f"Injected mods into {app_prefix}/mods/{tid}")
-              print("Updated IPA in-place successfully.")
+                              target = mods_dst / rel
+                              target.parent.mkdir(parents=True, exist_ok=True)
+                              shutil.copy2(item, target)
+                      print(f"Injected mods into {app_dir}/mods/{tid}")
+
+                  # Append " BY GAMEDONG" to CFBundleDisplayName / CFBundleName in Info.plist
+                  plist_path = app_dir / "Info.plist"
+                  if plist_path.exists():
+                      with plist_path.open("rb") as f:
+                          plist_data = plistlib.load(f)
+
+                      base_name = (
+                          plist_data.get("CFBundleDisplayName")
+                          or plist_data.get("CFBundleName")
+                          or app_dir.stem
+                      ).strip()
+
+                      if not base_name.upper().endswith(suffix.strip().upper()):
+                          new_name = f"{base_name}{suffix}"
+                      else:
+                          new_name = base_name
+
+                      plist_data["CFBundleDisplayName"] = new_name
+                      plist_data["CFBundleName"] = new_name
+
+                      with plist_path.open("wb") as f:
+                          plistlib.dump(plist_data, f)
+
+                      print(f"Updated app display name: '{base_name}' -> '{new_name}'")
+
+              # Repack IPA cleanly without duplicate entries
+              repacked_ipa = work / "NxNative_repacked.ipa"
+              with zipfile.ZipFile(repacked_ipa, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  for file_item in sorted(tmp_path.rglob("*")):
+                      if file_item.is_file():
+                          zf.write(file_item, file_item.relative_to(tmp_path).as_posix())
+
+              shutil.move(str(repacked_ipa), str(ipa_path))
+              print("Updated IPA successfully.")
           EOF
 
           python "$WORK/inject.py" "$WORK" "$OUTPUT" "${MOD_TITLE_ID:-0100AD80208A8000}" "${PERF_PRESET:-}"
@@ -429,4 +469,3 @@ jobs:
         shell: bash
         run: |
           rm -rf "$RUNNER_TEMP/nxnative" "$RUNNER_TEMP/GameFiles"
-
