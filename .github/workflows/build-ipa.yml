@@ -390,9 +390,9 @@ jobs:
                   (app_dir / "env.txt").write_text(env_txt, encoding="utf-8")
                   print(f"Injected env.txt:\n{env_txt.strip()}")
 
-                  # Inject mods
+                  # Inject mods directly into app root like manual copy
                   if has_mod:
-                      mods_dst = app_dir / "mods" / tid
+                      mods_dst = app_dir
                       mods_dst.mkdir(parents=True, exist_ok=True)
                       for item in mod_dir.rglob("*"):
                           if item.is_file() and item.name != "env.txt":
@@ -400,7 +400,7 @@ jobs:
                               target = mods_dst / rel
                               target.parent.mkdir(parents=True, exist_ok=True)
                               shutil.copy2(item, target)
-                      print(f"Injected mods into {app_dir}/mods/{tid}")
+                      print(f"Injected mods into {app_dir}")
 
                   # Append " BY GAMEDONG" to CFBundleDisplayName / CFBundleName in Info.plist
                   plist_path = app_dir / "Info.plist"
@@ -469,3 +469,4 @@ jobs:
         shell: bash
         run: |
           rm -rf "$RUNNER_TEMP/nxnative" "$RUNNER_TEMP/GameFiles"
+
