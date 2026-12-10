@@ -219,7 +219,6 @@ jobs:
               print(f"Added {label}: {dst.name}")
 
           def pick_first_archive(files):
-              # Prioritize part1 / .001 / .rar / .zip so unar auto-merges all parts
               for pat in (r"\.part0*1\.rar$", r"\.001$", r"\.rar$", r"\.zip$", r"\.7z$"):
                   matches = sorted(f for f in files if re.search(pat, f.name, re.IGNORECASE))
                   if matches:
@@ -500,4 +499,5 @@ jobs:
                       if file_item.is_file():
                           zf.write(file_item, file_item.relative_to(tmp_path).as_posix())
 
-   
+              shutil.move(str(repacked_ipa), str(ipa_path))
+              print("Update
