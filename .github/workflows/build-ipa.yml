@@ -119,67 +119,78 @@ jobs:
 
           cat << 'EOF' > "$WORK/dl.py"
           import re, sys, subprocess
+          from pathlib import Path
           from urllib.parse import urlparse, parse_qs
 
-          url = sys.argv[1].strip()
-          out = sys.argv[2]
-          parsed = urlparse(url)
-          query = parse_qs(parsed.query)
-          fid = None
+          raw_urls = sys.argv[1].strip()
+          out_prefix = sys.argv[2]
+          urls = [u.strip() for u in re.split(r"[\s,]+", raw_urls) if u.strip()]
 
-          if parsed.netloc.lower() in ("drive.google.com", "www.drive.google.com"):
-              m = re.search(r"/file/d/([^/]+)", parsed.path)
-              if m:
-                  fid = m.group(1)
-              elif query.get("id"):
-                  fid = query["id"][0]
+          if not urls:
+              sys.exit("No valid URLs provided.")
 
-          if not fid and re.fullmatch(r"[-A-Za-z0-9_]{20,}", url):
-              fid = url
+          for idx, url in enumerate(urls, start=1):
+              parsed = urlparse(url)
+              query = parse_qs(parsed.query)
+              fid = None
 
-          if fid:
-              subprocess.run(["gdown", fid, "-O", out], check=True)
-          else:
-              subprocess.run(["curl", "-fL", "--retry", "3", "--retry-delay", "2", "-A", "Mozilla/5.0", url, "-o", out], check=True)
+              if parsed.netloc.lower() in ("drive.google.com", "www.drive.google.com"):
+                  m = re.search(r"/file/d/([^/]+)", parsed.path)
+                  if m:
+                      fid = m.group(1)
+                  elif query.get("id"):
+                      fid = query["id"][0]
+
+              if not fid and re.fullmatch(r"[-A-Za-z0-9_]{20,}", url):
+                  fid = url
+
+              part_dir = Path(f"{out_prefix}_parts")
+              part_dir.mkdir(parents=True, exist_ok=True)
+
+              if fid:
+                  print(f"Downloading part {idx}/{len(urls)} from Google Drive...")
+                  subprocess.run(["gdown", fid, "-O", str(part_dir) + "/"], check=True)
+              else:
+                  fname = Path(parsed.path).name or f"part_{idx:03d}.bin"
+                  target = part_dir / fname
+                  print(f"Downloading part {idx}/{len(urls)} ({fname})...")
+                  subprocess.run(["curl", "-fL", "--retry", "3", "--retry-delay", "2", "-A", "Mozilla/5.0", url, "-o", str(target)], check=True)
           EOF
 
-          download_file() {
-            local url="$1"
-            local output="$2"
-            if [[ -z "${url:-}" ]]; then
-              echo "::error::A required download URL is empty."
+          download_parts() {
+            local urls="$1"
+            local label="$2"
+            if [[ -z "${urls:-}" ]]; then
+              echo "::error::A required download URL ($label) is empty."
               exit 1
             fi
-            url="$(echo "$url" | tr -d '[:space:]')"
-            echo "Downloading $(basename "$output")..."
-            python "$WORK/dl.py" "$url" "$output"
-            if [[ ! -s "$output" ]]; then
-              echo "::error::Downloaded file is empty."
-              exit 1
-            fi
-            file "$output"
+            python "$WORK/dl.py" "$urls" "$WORK/$label"
+            ls -lh "$WORK/${label}_parts"
           }
 
-          download_file "$GAME_URL" "$WORK/game.download"
+          download_parts "$GAME_URL" "game"
 
           if [[ -n "${KEYS_URL:-}" ]]; then
-            download_file "$KEYS_URL" "$WORK/prod.keys"
+            python "$WORK/dl.py" "$KEYS_URL" "$WORK/keys"
+            KEY_FILE="$(find "$WORK/keys_parts" -type f | head -n 1)"
+            cp -f "$KEY_FILE" "$WORK/prod.keys"
             chmod 600 "$WORK/prod.keys"
           fi
 
           if [[ -n "${UPDATE_URL:-}" ]]; then
-            download_file "$UPDATE_URL" "$WORK/update.download"
+            download_parts "$UPDATE_URL" "update"
           fi
 
           if [[ -n "${DLC_URL:-}" ]]; then
-            download_file "$DLC_URL" "$WORK/dlc.download"
+            download_parts "$DLC_URL" "dlc"
           fi
 
           if [[ -n "${MOD_URL:-}" ]]; then
-            download_file "$MOD_URL" "$WORK/mod.zip"
+            python "$WORK/dl.py" "$MOD_URL" "$WORK/mod"
+            MOD_FILE="$(find "$WORK/mod_parts" -type f | head -n 1)"
             mkdir -p "$WORK/mod_extracted"
-            unar -o "$WORK/mod_extracted" "$WORK/mod.zip"
-            rm -f "$WORK/mod.zip"
+            unar -o "$WORK/mod_extracted" "$MOD_FILE"
+            rm -rf "$WORK/mod_parts"
             echo "Mod extracted successfully."
           fi
 
@@ -192,7 +203,7 @@ jobs:
           mkdir -p "$GAME_DIR"
 
           cat << 'EOF' > "$WORK/prep.py"
-          import shutil, subprocess, sys
+          import re, shutil, subprocess, sys
           from pathlib import Path
 
           work = Path(sys.argv[1])
@@ -207,18 +218,36 @@ jobs:
               shutil.copy2(src, dst)
               print(f"Added {label}: {dst.name}")
 
+          def pick_first_archive(files):
+              # Prioritize part1 / .001 / .rar / .zip so unar auto-merges all parts
+              for pat in (r"\.part0*1\.rar$", r"\.001$", r"\.rar$", r"\.zip$", r"\.7z$"):
+                  matches = sorted(f for f in files if re.search(pat, f.name, re.IGNORECASE))
+                  if matches:
+                      return matches[0]
+              return sorted(files)[0]
+
           def proc(label):
-              src = work / f"{label}.download"
-              if not src.exists():
+              pdir = work / f"{label}_parts"
+              if not pdir.exists():
                   return
-              with src.open("rb") as f:
+              files = [f for f in pdir.iterdir() if f.is_file()]
+              if not files:
+                  return
+
+              first_file = pick_first_archive(files)
+              with first_file.open("rb") as f:
                   sig = f.read(8)
+
               is_rar = any(sig.startswith(m) for m in rars)
               is_zip = sig.startswith(b"PK\x03\x04")
-              if is_rar or is_zip:
+              is_7z = sig.startswith(b"7z\xbc\xaf\x27\x1c")
+              is_split = bool(re.search(r"\.(part\d+\.rar|\d{3}|z\d{2}|r\d{2})$", first_file.name, re.IGNORECASE))
+
+              if is_rar or is_zip or is_7z or is_split:
                   edir = work / f"extracted-{label}"
                   edir.mkdir(parents=True, exist_ok=True)
-                  subprocess.run(["unar", "-o", str(edir), str(src)], check=True)
+                  print(f"Extracting {label} starting from {first_file.name} ({len(files)} file(s))...")
+                  subprocess.run(["unar", "-o", str(edir), str(first_file)], check=True)
                   pkgs = sorted(p for p in edir.rglob("*") if p.is_file() and p.suffix.lower() in exts)
                   if pkgs:
                       for p in pkgs:
@@ -234,10 +263,16 @@ jobs:
                       else:
                           raise SystemExit(f"No valid packages in {label}")
               else:
-                  ext = ".xci" if sig[:4] == b"HEAD" else (".nup" if sig[:3] == b"NUP" else ".nsp")
-                  dst = game_dir / f"{label}{ext}"
-                  shutil.copy2(src, dst)
-                  print(f"Added direct: {dst.name}")
+                  for f in sorted(files):
+                      if f.suffix.lower() in exts:
+                          add_pkg(f, label)
+                      else:
+                          with f.open("rb") as fp:
+                              s = fp.read(8)
+                          ext = ".xci" if s[:4] == b"HEAD" else (".nup" if s[:3] == b"NUP" else ".nsp")
+                          dst = game_dir / f"{label}_{f.stem}{ext}"
+                          shutil.copy2(f, dst)
+                          print(f"Added direct: {dst.name}")
 
           proc("game")
           proc("update")
@@ -245,7 +280,7 @@ jobs:
           EOF
 
           python "$WORK/prep.py" "$WORK" "$GAME_DIR"
-          rm -rf "$WORK/"*.download "$WORK/extracted-"*
+          rm -rf "$WORK/"*_parts "$WORK/extracted-"*
           df -h
 
       - name: Update shader toolchain lock and header
@@ -413,17 +448,23 @@ jobs:
                   (app_dir / "env.txt").write_text(env_txt, encoding="utf-8")
                   print(f"Injected env.txt:\n{env_txt.strip()}")
 
-                  # Inject mods directly into app root like manual copy
+                  # Inject mods cleanly supporting both "mods/..." and raw mod files
                   if has_mod:
-                      mods_dst = app_dir
-                      mods_dst.mkdir(parents=True, exist_ok=True)
+                      top_entries = [p for p in mod_dir.iterdir() if p.name != "env.txt"]
+                      has_mods_root = any(p.name.lower() == "mods" for p in top_entries)
+
                       for item in mod_dir.rglob("*"):
                           if item.is_file() and item.name != "env.txt":
                               rel = item.relative_to(mod_dir)
-                              target = mods_dst / rel
+                              if has_mods_root:
+                                  target = app_dir / rel
+                              elif rel.parts and rel.parts[0] == tid:
+                                  target = app_dir / "mods" / rel
+                              else:
+                                  target = app_dir / "mods" / tid / rel
                               target.parent.mkdir(parents=True, exist_ok=True)
                               shutil.copy2(item, target)
-                      print(f"Injected mods into {app_dir}")
+                      print(f"Injected mods for Title ID {tid} into {app_dir}")
 
                   # Set display name from game_name input or existing Info.plist + " BY GAMEDONG"
                   plist_path = app_dir / "Info.plist"
@@ -459,39 +500,4 @@ jobs:
                       if file_item.is_file():
                           zf.write(file_item, file_item.relative_to(tmp_path).as_posix())
 
-              shutil.move(str(repacked_ipa), str(ipa_path))
-              print("Updated IPA successfully.")
-          EOF
-
-          python "$WORK/inject.py" "$WORK" "$OUTPUT" "${MOD_TITLE_ID:-0100AD80208A8000}" "${PERF_PRESET:-}" "${GAME_NAME:-}"
-          rm -rf "$WORK/mod_extracted"
-          echo "IPA successfully created: $OUTPUT"
-          ls -lh "$OUTPUT"
-
-      - name: Upload IPA
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: NxNative-IPA-${{ inputs.device == 'A16 / M2 or older (BC fallback - nxnative-nobc)' && 'BC-Fallback' || 'Standard' }}
-          path: ${{ runner.temp }}/NxNative.ipa
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Upload build logs if available
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: NxNative-Build-Logs
-          path: |
-            ${{ runner.temp }}/GameFiles/*_build/logs/
-            ${{ runner.temp }}/GameFiles/*_survey/
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Clean up downloaded files and keys
-        if: always()
-        shell: bash
-        run: |
-          rm -rf "$RUNNER_TEMP/nxnative" "$RUNNER_TEMP/GameFiles"
-
+   
