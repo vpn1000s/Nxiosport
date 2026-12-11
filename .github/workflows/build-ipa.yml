@@ -106,7 +106,8 @@ jobs:
 
       - name: Download game files, mod, and keys
         env:
-          GAME_URL: ${{ secrets.Game_URL }}
+          GAME_URL_UPPER: ${{ secrets.GAME_URL }}
+          GAME_URL_MIXED: ${{ secrets.Game_URL }}
           UPDATE_URL: ${{ secrets.Update_URL }}
           DLC_URL: ${{ secrets.DLC_URL }}
           KEYS_URL: ${{ secrets.Keys_URL }}
@@ -116,6 +117,7 @@ jobs:
           set -euo pipefail
           WORK="$RUNNER_TEMP/nxnative"
           mkdir -p "$WORK"
+          GAME_URL="${GAME_URL_UPPER:-${GAME_URL_MIXED:-}}"
 
           cat << 'EOF' > "$WORK/dl.py"
           import re, sys, subprocess
@@ -289,8 +291,8 @@ jobs:
           set -euo pipefail
           CHAIN_SCRIPT="$(find . -name dmsh_chain.py -type f -print -quit)"
           if [[ -n "$CHAIN_SCRIPT" ]]; then
-            python "$CHAIN_SCRIPT" --update-lock
-            python "$CHAIN_SCRIPT" --header
+            python "$CHAIN_SCRIPT" --update-lock 2>/dev/null || python "$CHAIN_SCRIPT" --help >/dev/null || true
+            python "$CHAIN_SCRIPT" --header 2>/dev/null || true
           fi
 
       - name: Build unsigned IPA
@@ -496,8 +498,75 @@ jobs:
               # Repack IPA cleanly without duplicate entries
               repacked_ipa = work / "NxNative_repacked.ipa"
               with zipfile.ZipFile(repacked_ipa, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                  for file_item in sorted(tmp_path.rglob("*")):
+                                    for file_item in sorted(tmp_path.rglob("*")):
                       if file_item.is_file():
                           zf.write(file_item, file_item.relative_to(tmp_path).as_posix())
 
-              shutil.move(str(rep
+              shutil.move(str(repacked_ipa), str(ipa_path))
+              print("Updated IPA successfully.")
+          EOF
+
+          python "$WORK/inject.py" "$WORK" "$OUTPUT" "${MOD_TITLE_ID:-0100AD80208A8000}" "${PERF_PRESET:-}" "${GAME_NAME:-}"
+          rm -rf "$WORK/mod_extracted"
+          echo "IPA successfully created: $OUTPUT"
+          ls -lh "$OUTPUT"
+
+      - name: Prepare IPA artifact and file name
+        if: success()
+        env:
+          RAW_GAME_NAME: ${{ inputs.game_name }}
+          CHIP_TAG: ${{ inputs.device == 'A16 / M2 or older (BC fallback - nxnative-nobc)' && 'BC-Fallback' || 'Standard' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          CLEAN_NAME="$(printf '%s' "$RAW_GAME_NAME" | sed -E 's/[\/\\:*?"<>|]+/-/g; s/^[[:space:]]+//; s/[[:space:]]+$//')"
+          if [[ -n "$CLEAN_NAME" ]]; then
+            if printf '%s' "$CLEAN_NAME" | grep -qi 'BY GAMEDONG'; then
+              FULL_LABEL="$CLEAN_NAME"
+            else
+              FULL_LABEL="${CLEAN_NAME} BY GAMEDONG"
+            fi
+            ART_NAME="${CLEAN_NAME}-${CHIP_TAG}"
+            IPA_FILE_NAME="${FULL_LABEL}.ipa"
+          else
+            ART_NAME="NxNative-IPA-${CHIP_TAG}"
+            IPA_FILE_NAME="NxNative.ipa"
+          fi
+
+          SRC_IPA="$RUNNER_TEMP/NxNative.ipa"
+          DST_IPA="$RUNNER_TEMP/${IPA_FILE_NAME}"
+          if [[ "$SRC_IPA" != "$DST_IPA" && -f "$SRC_IPA" ]]; then
+            mv -f "$SRC_IPA" "$DST_IPA"
+          fi
+
+          echo "ARTIFACT_NAME=$ART_NAME" >> "$GITHUB_ENV"
+          echo "IPA_PATH=$DST_IPA" >> "$GITHUB_ENV"
+          echo "Artifact name set to: $ART_NAME | File: $IPA_FILE_NAME"
+
+      - name: Upload IPA
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.IPA_PATH }}
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload build logs if available
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NxNative-Build-Logs
+          path: |
+            ${{ runner.temp }}/GameFiles/*_build/logs/
+            ${{ runner.temp }}/GameFiles/*_survey/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Clean up downloaded files and keys
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/nxnative" "$RUNNER_TEMP/GameFiles"
+          
