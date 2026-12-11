@@ -318,6 +318,7 @@ jobs:
               "motionContentOffsetX", "motionContentOffsetY",
               "reactiveMaskContentOffsetX", "reactiveMaskContentOffsetY",
               "outputOffsetX", "outputOffsetY",
+              "outputResolutionMotionVectorsEnabled",
           )
 
           for path in Path(".").rglob("nvn_mtl.m"):
@@ -499,5 +500,4 @@ jobs:
                       if file_item.is_file():
                           zf.write(file_item, file_item.relative_to(tmp_path).as_posix())
 
-              shutil.move(str(repacked_ipa), str(ipa_path))
-              print("Update
+              shutil.move(str(rep
