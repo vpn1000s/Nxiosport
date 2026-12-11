@@ -495,16 +495,17 @@ jobs:
 
                       print(f"Updated app display name: '{original_name}' -> '{new_name}'")
 
-              # Repack IPA cleanly without duplicate entries
+                            # Repack IPA cleanly without duplicate entries
               repacked_ipa = work / "NxNative_repacked.ipa"
               with zipfile.ZipFile(repacked_ipa, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                                    for file_item in sorted(tmp_path.rglob("*")):
+                  for file_item in sorted(tmp_path.rglob("*")):
                       if file_item.is_file():
                           zf.write(file_item, file_item.relative_to(tmp_path).as_posix())
 
               shutil.move(str(repacked_ipa), str(ipa_path))
               print("Updated IPA successfully.")
           EOF
+
 
           python "$WORK/inject.py" "$WORK" "$OUTPUT" "${MOD_TITLE_ID:-0100AD80208A8000}" "${PERF_PRESET:-}" "${GAME_NAME:-}"
           rm -rf "$WORK/mod_extracted"
