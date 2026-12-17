@@ -102,7 +102,7 @@ jobs:
           xcodebuild -downloadComponent MetalToolchain || true
           brew install xcodegen zstd spirv-cross unar glslang
           python -m pip install --upgrade pip
-          python -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown
+          python -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown pillow
 
       - name: Download game files, mod, and keys
         env:
@@ -488,6 +488,7 @@ jobs:
 
                   # Set display name from game_name input or existing Info.plist + " BY GAMEDONG"
                   plist_path = app_dir / "Info.plist"
+                  original_name = app_dir.stem
                   if plist_path.exists():
                       with plist_path.open("rb") as f:
                           plist_data = plistlib.load(f)
@@ -512,6 +513,180 @@ jobs:
                           plistlib.dump(plist_data, f)
 
                       print(f"Updated app display name: '{original_name}' -> '{new_name}'")
+                  else:
+                      base_name = custom_game_name if custom_game_name else original_name
+                      new_name = base_name if base_name.upper().endswith(suffix.strip().upper()) else f"{base_name}{suffix}"
+
+                  # Generate & randomly apply GAMEDONG 'GD' style overlays (1..6) onto app icons with Pillow
+                  try:
+                      import random
+                      from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+                      def _load_font(px_size: int):
+                          font_candidates = [
+                              "/System/Library/Fonts/Supplemental/Impact.ttf",
+                              "/System/Library/Fonts/Supplemental/Arial Black.ttf",
+                              "/System/Library/Fonts/Helvetica.ttc",
+                              "/Library/Fonts/Arial Bold.ttf",
+                          ]
+                          for fpath in font_candidates:
+                              if Path(fpath).exists():
+                                  try:
+                                      return ImageFont.truetype(fpath, size=px_size)
+                                  except Exception:
+                                      pass
+                          return ImageFont.load_default()
+
+                      def _lerp_color(c1, c2, t: float):
+                          t = max(0.0, min(1.0, t))
+                          return tuple(int(c1[i] + (c2[i] - c1[i]) * t) for i in range(4))
+
+                      def _build_gd_overlay(w: int, h: int, style_idx: int) -> Image.Image:
+                          cyan = (0, 229, 255, 255)
+                          pink = (255, 46, 147, 255)
+                          void_dark = (7, 8, 12, 235)
+                          white = (255, 255, 255, 255)
+
+                          overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+                          glow_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+                          draw = ImageDraw.Draw(overlay)
+                          gdraw = ImageDraw.Draw(glow_layer)
+
+                          m = max(4, int(min(w, h) * 0.03))
+                          radius = max(12, int(min(w, h) * 0.16))
+                          stroke_w = max(3, int(min(w, h) * 0.018))
+
+                          if style_idx in (1, 4, 5):
+                              steps = 48
+                              for i in range(steps):
+                                  t = i / max(1, steps - 1)
+                                  col = _lerp_color(cyan, pink, t) if style_idx != 5 else _lerp_color(pink, cyan, t)
+                                  seg_box = [m, m, w - m, h - m]
+                                  a0 = -90 + t * 360
+                                  a1 = -90 + ((i + 1.25) / steps) * 360
+                                  draw.arc(seg_box, start=a0, end=a1, fill=col, width=stroke_w)
+                                  gdraw.arc(seg_box, start=a0, end=a1, fill=col, width=stroke_w * 2)
+                          elif style_idx == 3:
+                              cx, cy = w // 2, h // 2
+                              r = int(min(w, h) * 0.45)
+                              ring_box = [cx - r, cy - r, cx + r, cy + r]
+                              draw.ellipse(ring_box, outline=cyan, width=max(2, stroke_w // 2))
+                              gdraw.ellipse(ring_box, outline=pink, width=stroke_w)
+                          elif style_idx == 2:
+                              draw.rounded_rectangle(
+                                  [int(w * 0.52), int(h * 0.62), w - m, h - m],
+                                  radius=radius,
+                                  fill=(7, 8, 12, 110),
+                              )
+
+                          if style_idx == 5:
+                              draw.rounded_rectangle(
+                                  [2, 2, w - 3, h - 3],
+                                  radius=radius,
+                                  outline=void_dark,
+                                  width=max(2, stroke_w // 2),
+                              )
+
+                          blur_rad = max(2, int(min(w, h) * 0.02))
+                          blurred_glow = glow_layer.filter(ImageFilter.GaussianBlur(radius=blur_rad))
+                          overlay = Image.alpha_composite(blurred_glow, overlay)
+                          draw = ImageDraw.Draw(overlay)
+
+                          if style_idx in (1, 4, 5):
+                              badge_w = int(w * 0.27)
+                              badge_h = int(h * 0.17)
+                              bx0, by0 = int(w * 0.05), int(h * 0.05)
+                              bx1, by1 = bx0 + badge_w, by0 + badge_h
+                              fill_col = void_dark if style_idx != 4 else (20, 14, 36, 225)
+                              border_col = cyan if style_idx == 1 else (pink if style_idx == 4 else cyan)
+                              draw.rounded_rectangle(
+                                  [bx0, by0, bx1, by1],
+                                  radius=max(8, badge_h // 3),
+                                  fill=fill_col,
+                                  outline=border_col,
+                                  width=max(2, stroke_w // 2),
+                              )
+                              font_px = max(14, int(badge_h * 0.62))
+                              font = _load_font(font_px)
+                              bbox = draw.textbbox((0, 0), "GD", font=font)
+                              tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+                              tx = bx0 + (badge_w - tw) / 2 - bbox[0]
+                              ty = by0 + (badge_h - th) / 2 - bbox[1]
+                              draw.text((tx + 2, ty + 2), "GD", font=font, fill=pink if style_idx != 4 else cyan)
+                              draw.text((tx, ty), "GD", font=font, fill=white)
+                          elif style_idx == 2:
+                              badge_w = int(w * 0.34)
+                              badge_h = int(h * 0.21)
+                              bx0, by0 = w - badge_w - int(w * 0.05), h - badge_h - int(h * 0.05)
+                              bx1, by1 = bx0 + badge_w, by0 + badge_h
+                              draw.rounded_rectangle(
+                                  [bx0, by0, bx1, by1],
+                                  radius=max(10, badge_h // 3),
+                                  fill=void_dark,
+                                  outline=pink,
+                                  width=max(2, stroke_w // 2),
+                              )
+                              font_px = max(16, int(badge_h * 0.65))
+                              font = _load_font(font_px)
+                              bbox = draw.textbbox((0, 0), "GD", font=font)
+                              tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+                              tx = bx0 + (badge_w - tw) / 2 - bbox[0]
+                              ty = by0 + (badge_h - th) / 2 - bbox[1]
+                              draw.text((tx + 2, ty + 2), "GD", font=font, fill=cyan)
+                              draw.text((tx, ty), "GD", font=font, fill=white)
+                          else:
+                              badge_w = int(w * 0.25)
+                              badge_h = int(h * 0.16)
+                              bx0, by0 = w - badge_w - int(w * 0.05), int(h * 0.05)
+                              bx1, by1 = bx0 + badge_w, by0 + badge_h
+                              draw.rounded_rectangle(
+                                  [bx0, by0, bx1, by1],
+                                  radius=max(8, badge_h // 3),
+                                  fill=void_dark,
+                                  outline=cyan if style_idx == 6 else pink,
+                                  width=max(2, stroke_w // 2),
+                              )
+                              font_px = max(14, int(badge_h * 0.62))
+                              font = _load_font(font_px)
+                              bbox = draw.textbbox((0, 0), "GD", font=font)
+                              tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+                              tx = bx0 + (badge_w - tw) / 2 - bbox[0]
+                              ty = by0 + (badge_h - th) / 2 - bbox[1]
+                              draw.text((tx + 2, ty + 2), "GD", font=font, fill=pink if style_idx == 6 else cyan)
+                              draw.text((tx, ty), "GD", font=font, fill=white)
+
+                          return overlay
+
+                      rng = random.Random(f"{base_name}_{tid}")
+                      chosen_style = rng.randint(1, 6)
+
+                      icon_candidates = [
+                          p for p in app_dir.rglob("*.png")
+                          if ("appicon" in p.name.lower() or p.name.lower() == "icon.png")
+                      ]
+
+                      composited_count = 0
+                      for png_path in icon_candidates:
+                          try:
+                              with Image.open(png_path) as base_im:
+                                  w, h = base_im.size
+                                  if w <= 0 or h <= 0:
+                                      continue
+                                  base_rgba = base_im.convert("RGBA")
+                                  gd_overlay = _build_gd_overlay(w, h, chosen_style)
+                                  merged = Image.alpha_composite(base_rgba, gd_overlay)
+                                  merged.save(png_path, format="PNG")
+                                  composited_count += 1
+                          except Exception as ex:
+                              print(f"Warning: skipped compositing {png_path.name}: {ex}")
+
+                      print(
+                          f"Applied embedded GD style #{chosen_style} to {composited_count} icon(s) for '{new_name}'."
+                      )
+                  except ImportError:
+                      print("Warning: Pillow is not installed; skipping embedded GD frame composite.")
+                  except Exception as ex:
+                      print(f"Warning: embedded GD frame composite failed: {ex}")
 
               # Repack IPA cleanly without duplicate entries
               repacked_ipa = work / "NxNative_repacked.ipa"
