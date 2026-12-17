@@ -135,7 +135,7 @@ workflows:
             python3 "$WORK/dl.py" "$MOD_URL" "$WORK/mod"
             MOD_FILE="$(find "$WORK/mod_parts" -type f | head -n 1)"
             mkdir -p "$WORK/mod_extracted"
-            unar -o "$WORK/mod_extracted" "$MOD_FILE"
+            unar -f -o "$WORK/mod_extracted" "$MOD_FILE"
             rm -rf "$WORK/mod_parts"
             echo "Mod extracted successfully."
           fi
@@ -154,6 +154,7 @@ workflows:
           work = Path(sys.argv[1])
           game_dir = Path(sys.argv[2])
           exts = {".nsp", ".xci", ".nsz", ".xcz", ".nup"}
+          skip_exts = {".url", ".txt", ".nfo", ".html", ".htm"}
           rars = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")
 
           def add_pkg(src, label):
@@ -174,7 +175,7 @@ workflows:
               pdir = work / f"{label}_parts"
               if not pdir.exists():
                   return
-              files = [f for f in pdir.iterdir() if f.is_file()]
+              files = [f for f in pdir.iterdir() if f.is_file() and f.suffix.lower() not in skip_exts]
               if not files:
                   return
 
@@ -191,10 +192,15 @@ workflows:
                   edir = work / f"extracted-{label}"
                   edir.mkdir(parents=True, exist_ok=True)
                   print(f"Extracting {label} starting from {first_file.name} ({len(files)} file(s))...")
-                  if shutil.which("7z"):
-                      subprocess.run(["7z", "x", "-y", str(first_file), f"-o{edir}"], check=True)
+                  if is_rar or is_split:
+                      res = subprocess.run(["unar", "-f", "-o", str(edir), str(first_file)])
+                      if res.returncode != 0 and shutil.which("7z"):
+                          subprocess.run(["7z", "x", "-y", str(first_file), f"-o{edir}"], check=False)
                   else:
-                      subprocess.run(["unar", "-o", str(edir), str(first_file)], check=True)
+                      if shutil.which("7z"):
+                          subprocess.run(["7z", "x", "-y", str(first_file), f"-o{edir}"], check=True)
+                      else:
+                          subprocess.run(["unar", "-f", "-o", str(edir), str(first_file)], check=True)
 
                   pkgs = sorted(p for p in edir.rglob("*") if p.is_file() and p.suffix.lower() in exts)
                   if pkgs:
