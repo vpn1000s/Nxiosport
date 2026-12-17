@@ -8,13 +8,11 @@ workflows:
         - nx_secrets
       vars:
         DEVICE_MODE: "nobc"
-        GAME_NAME: ""
-        PROFILE_ID: ""
+        GAME_NAME: "auto"
+        PROFILE_ID: "default"
         MOD_TITLE_ID: "0100AD80208A8000"
         PERF_PRESET: "balanced"
         ALLOW_OTHER_METAL: "1"
-      python: "3.13"
-      dotnet: "10.0.x"
     scripts:
       - name: Free up disk space before build
         script: |
@@ -345,7 +343,7 @@ workflows:
           if [[ -s "$WORK/prod.keys" ]]; then
             CMD+=(-k "$WORK/prod.keys")
           fi
-          if [[ -n "${PROFILE_ID:-}" ]]; then
+          if [[ -n "${PROFILE_ID:-}" && "${PROFILE_ID:-}" != "default" ]]; then
             CMD+=(--profile "$PROFILE_ID")
           fi
 
@@ -366,6 +364,8 @@ workflows:
           tid = (sys.argv[3] or "0100AD80208A8000").strip()
           preset = (sys.argv[4] or "").strip().lower()
           custom_game_name = (sys.argv[5] if len(sys.argv) > 5 else "").strip()
+          if custom_game_name.lower() == "auto":
+              custom_game_name = ""
           suffix = " BY GAMEDONG"
           mod_dir = work / "mod_extracted"
 
@@ -575,7 +575,7 @@ workflows:
           python3 "$WORK/inject.py" "$WORK" "$OUTPUT" "${MOD_TITLE_ID:-0100AD80208A8000}" "${PERF_PRESET:-balanced}" "${GAME_NAME:-}"
 
           CLEAN_NAME="$(printf '%s' "${GAME_NAME:-}" | sed -E 's/[\/\\:*?"<>|]+/-/g; s/^[[:space:]]+//; s/[[:space:]]+$//')"
-          if [[ -n "$CLEAN_NAME" ]]; then
+          if [[ -n "$CLEAN_NAME" && "${CLEAN_NAME,,}" != "auto" ]]; then
             if printf '%s' "$CLEAN_NAME" | grep -qi 'BY GAMEDONG'; then
               IPA_FILE_NAME="${CLEAN_NAME}.ipa"
             else
