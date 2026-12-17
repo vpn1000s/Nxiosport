@@ -375,10 +375,28 @@ jobs:
               if changed:
                   path.write_text("".join(out))
                   print(f"Polished touch UI in {path}")
+
+          # Palette from dark launcher theme (#07080C, #00E5FF, #FF2E93):
+          # Apply 'Port by GAMEDONG' without leading symbol and add 'BY GAMEDONG' on Play button if present in UI sources
+          credit_swift = """// Port by GAMEDONG (no leading icon; #07080C / #00E5FF / #FF2E93)
+          // Play credit: PLAY BY GAMEDONG
+          """
+          for path in ios_root.rglob("*"):
+              if path.suffix.lower() not in (".swift", ".m"):
+                  continue
+              if path.name in ("nvn_mtl.m", "DmGamepad.m"):
+                  continue
+              text = path.read_text(errors="replace")
+              if "Play" in text or "play" in text:
+                  updated = text.replace('"Play"', '"PLAY BY GAMEDONG"').replace("'Play'", "'PLAY BY GAMEDONG'")
+                  if updated != text:
+                      if credit_swift.strip() not in updated:
+                          updated = credit_swift + updated
+                      path.write_text(updated)
+                      print(f"Applied GAMEDONG credit styling in {path}")
           EOF
 
           python "$WORK/patch.py"
-
           CMD=(python3 scripts/build_ipa_from_nsp.py "$GAME_DIR" -o "$OUTPUT" --allow-other-metal)
           if [[ -s "$WORK/prod.keys" ]]; then
             CMD+=(-k "$WORK/prod.keys")
@@ -495,7 +513,7 @@ jobs:
 
                       print(f"Updated app display name: '{original_name}' -> '{new_name}'")
 
-                            # Repack IPA cleanly without duplicate entries
+              # Repack IPA cleanly without duplicate entries
               repacked_ipa = work / "NxNative_repacked.ipa"
               with zipfile.ZipFile(repacked_ipa, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                   for file_item in sorted(tmp_path.rglob("*")):
@@ -505,7 +523,6 @@ jobs:
               shutil.move(str(repacked_ipa), str(ipa_path))
               print("Updated IPA successfully.")
           EOF
-
 
           python "$WORK/inject.py" "$WORK" "$OUTPUT" "${MOD_TITLE_ID:-0100AD80208A8000}" "${PERF_PRESET:-}" "${GAME_NAME:-}"
           rm -rf "$WORK/mod_extracted"
@@ -570,4 +587,3 @@ jobs:
         shell: bash
         run: |
           rm -rf "$RUNNER_TEMP/nxnative" "$RUNNER_TEMP/GameFiles"
-          
