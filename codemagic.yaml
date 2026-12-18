@@ -6,7 +6,7 @@ Workflows:
     environment:
       groups:
        - nx_secrets
-            vars:
+      vars:
         DEVICE_MODE: "nobc"
         GAME_NAME: "Dragon Ball Z Kakarot"
         PROFILE_ID: "010051C0134F8000"
