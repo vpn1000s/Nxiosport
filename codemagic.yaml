@@ -1,4 +1,4 @@
-workflows:
+Workflows:
   nxnative-ipa-builder:
     name: NxNative - NX2Apple Updated IPA Builder
     max_build_duration: 120
@@ -431,18 +431,15 @@ workflows:
 
                   plist_path = app_dir / "Info.plist"
                   original_name = app_dir.stem
+                  base_name = custom_game_name if custom_game_name else original_name
+                  new_name = base_name if base_name.upper().endswith(suffix.strip().upper()) else f"{base_name}{suffix}"
                   if plist_path.exists():
                       with plist_path.open("rb") as f:
                           plist_data = plistlib.load(f)
-                      base_name = custom_game_name if custom_game_name else original_name
-                      new_name = base_name if base_name.upper().endswith(suffix.strip().upper()) else f"{base_name}{suffix}"
                       plist_data["CFBundleDisplayName"] = new_name
                       plist_data["CFBundleName"] = new_name
                       with plist_path.open("wb") as f:
                           plistlib.dump(plist_data, f)
-                  else:
-                      base_name = custom_game_name if custom_game_name else original_name
-                      new_name = base_name if base_name.upper().endswith(suffix.strip().upper()) else f"{base_name}{suffix}"
 
                   try:
                       import random
@@ -581,12 +578,28 @@ workflows:
           python3 "$WORK/inject.py" "$WORK" "$OUTPUT" "${MOD_TITLE_ID:-0100AD80208A8000}" "${PERF_PRESET:-balanced}" "${GAME_NAME:-}"
 
           CLEAN_NAME="$(printf '%s' "${GAME_NAME:-}" | sed -E 's/[\/\\:*?"<>|]+/-/g; s/^[[:space:]]+//; s/[[:space:]]+$//')"
-          if [[ -n "$CLEAN_NAME" && "${CLEAN_NAME,,}" != "auto" ]]; then
+          LOWER_NAME="$(printf '%s' "$CLEAN_NAME" | tr '[:upper:]' '[:lower:]')"
+          if [[ -n "$CLEAN_NAME" && "$LOWER_NAME" != "auto" ]]; then
             if printf '%s' "$CLEAN_NAME" | grep -qi 'BY GAMEDONG'; then
-              IPA_FILE_NAME="${CLEAN_NAME}.ipa"
+              DISPLAY_TITLE="$CLEAN_NAME"
             else
-              IPA_FILE_NAME="${CLEAN_NAME} BY GAMEDONG.ipa"
+              DISPLAY_TITLE="${CLEAN_NAME} BY GAMEDONG"
             fi
+
+            PLIST_WORK="$WORK/plist_fix"
+            rm -rf "$PLIST_WORK" && mkdir -p "$PLIST_WORK"
+            APP_PLIST_REL="$(unzip -Z1 "$OUTPUT" | grep -E '^Payload/[^/]+\.app/Info\.plist$' | head -n 1 || true)"
+            if [[ -n "$APP_PLIST_REL" ]]; then
+              unzip -q -o "$OUTPUT" "$APP_PLIST_REL" -d "$PLIST_WORK"
+              PLIST_PATH="$PLIST_WORK/$APP_PLIST_REL"
+              /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $DISPLAY_TITLE" "$PLIST_PATH" 2>/dev/null || \
+                /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string $DISPLAY_TITLE" "$PLIST_PATH"
+              /usr/libexec/PlistBuddy -c "Set :CFBundleName $DISPLAY_TITLE" "$PLIST_PATH" 2>/dev/null || \
+                /usr/libexec/PlistBuddy -c "Add :CFBundleName string $DISPLAY_TITLE" "$PLIST_PATH"
+              (cd "$PLIST_WORK" && zip -q -o "$OLDPWD/$OUTPUT" "$APP_PLIST_REL")
+            fi
+
+            IPA_FILE_NAME="${DISPLAY_TITLE}.ipa"
             mv -f "$OUTPUT" "$OUT_DIR/${IPA_FILE_NAME}"
           fi
           ls -lh "$OUT_DIR"
