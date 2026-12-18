@@ -1,4 +1,4 @@
-Workflows:
+workflows:
   nxnative-ipa-builder:
     name: NxNative - NX2Apple Updated IPA Builder
     max_build_duration: 120
