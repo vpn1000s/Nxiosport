@@ -5,7 +5,7 @@ Workflows:
     instance_type: mac_mini_m2
     environment:
       groups:
-      - nx_secrets
+       - nx_secrets
             vars:
         DEVICE_MODE: "nobc"
         GAME_NAME: "Dragon Ball Z Kakarot"
