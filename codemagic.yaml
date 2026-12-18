@@ -6,13 +6,14 @@ Workflows:
     environment:
       groups:
         - nx_secrets
-      vars:
+            vars:
         DEVICE_MODE: "nobc"
-        GAME_NAME: "auto"
-        PROFILE_ID: "default"
-        MOD_TITLE_ID: "0100AD80208A8000"
+        GAME_NAME: "Dragon Ball Z Kakarot"
+        PROFILE_ID: "010051C0134F8000"
+        MOD_TITLE_ID: "0100EF00134F4000"
         PERF_PRESET: "balanced"
         ALLOW_OTHER_METAL: "1"
+
     scripts:
       - name: Free up disk space before build
         script: |
