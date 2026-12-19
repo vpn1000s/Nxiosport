@@ -8,9 +8,9 @@ workflows:
         - nx_secrets
       vars:
         DEVICE_MODE: "nobc"
-        GAME_NAME: "Octopath Traveler"
-        PROFILE_ID: "010057D006492000"
-        MOD_TITLE_ID: "010057D006492000"
+        GAME_NAME: "Sword Art Online:Fatal Bullet"
+        PROFILE_ID: "01005DF00DC26000"
+        MOD_TITLE_ID: "01005DF00DC26000"
         PERF_PRESET: "balanced"
         ALLOW_OTHER_METAL: "1"
 
