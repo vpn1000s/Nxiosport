@@ -3,7 +3,7 @@ workflows:
     name: NxNative - NX2Apple Updated IPA Builder
     max_build_duration: 120
     instance_type: mac_mini_m2
-   environment:
+    environment:
       groups:
         - nx_secrets
       vars:
