@@ -41,7 +41,6 @@ workflows:
           else
             git clone --depth 1 --branch main https://github.com/seedds/nxnative.git "$SRC_DIR"
           fi
-
       - name: Install dependencies & MetalToolchain
         script: |
           set -euo pipefail
@@ -237,6 +236,7 @@ workflows:
           python3 "$WORK/prep.py" "$WORK" "$GAME_DIR"
           rm -rf "$WORK/"*_parts "$WORK/extracted-"*
           df -h
+
       - name: Update shader toolchain lock and header
         script: |
           set -euo pipefail
@@ -361,9 +361,8 @@ workflows:
             echo "ERROR: IPA build did not produce an output file."
             exit 1
           fi
-
           cat << 'EOF' > "$WORK/inject.py"
-          import plistlib, shutil, sys, tempfile, zipfile
+          import json, plistlib, random, shutil, subprocess, sys, tempfile, zipfile
           from pathlib import Path
 
           work = Path(sys.argv[1])
@@ -442,8 +441,10 @@ workflows:
                       with plist_path.open("wb") as f:
                           plistlib.dump(plist_data, f)
 
+                  assets_cars = list(app_dir.rglob("Assets.car"))
+                  print(f"Found Assets.car: {[p.relative_to(app_dir).as_posix() for p in assets_cars] or 'none'}")
+
                   try:
-                      import random
                       from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
                       def _load_font(px_size: int):
@@ -555,15 +556,104 @@ workflows:
 
                       rng = random.Random(f"{base_name}_{tid}")
                       chosen_style = rng.randint(1, 6)
-                      for png_path in [p for p in app_dir.rglob("*.png") if ("appicon" in p.name.lower() or p.name.lower() == "icon.png")]:
+
+                      icon_targets = [
+                          p for p in app_dir.rglob("*.png")
+                          if any(k in p.name.lower() for k in ("appicon", "icon", "launch", "logo"))
+                          and "bundle" not in p.parent.name.lower()
+                      ]
+                      patched_count = 0
+                      for png_path in icon_targets:
                           try:
                               with Image.open(png_path) as base_im:
                                   w, h = base_im.size
-                                  if w > 0 and h > 0:
-                                      merged = Image.alpha_composite(base_im.convert("RGBA"), _build_gd_overlay(w, h, chosen_style))
+                                  if w >= 60 and h >= 60:
+                                      merged = Image.alpha_composite(
+                                          base_im.convert("RGBA"),
+                                          _build_gd_overlay(w, h, chosen_style),
+                                      )
                                       merged.save(png_path, format="PNG")
+                                      patched_count += 1
                           except Exception as ex:
                               print(f"Warning: skipped {png_path.name}: {ex}")
+
+                      car_patched = 0
+                      if assets_cars and shutil.which("xcrun"):
+                          for car_path in assets_cars:
+                              car_tmp = tmp_path / f"car_work_{car_patched}"
+                              dump_dir = car_tmp / "dump"
+                              xcassets = car_tmp / "AppIcon.xcassets" / "AppIcon.appiconset"
+                              dump_dir.mkdir(parents=True, exist_ok=True)
+                              xcassets.mkdir(parents=True, exist_ok=True)
+                              r = subprocess.run(
+                                  ["xcrun", "assetutil", "--info", str(car_path)],
+                                  capture_output=True, text=True
+                              )
+                              if r.returncode != 0:
+                                  continue
+                              try:
+                                  info_items = json.loads(r.stdout)
+                              except Exception:
+                                  info_items = []
+                              icon_names = sorted({
+                                  it.get("Name") for it in info_items
+                                  if isinstance(it, dict) and it.get("Name")
+                                  and any(k in str(it.get("Name")).lower() for k in ("appicon", "icon"))
+                              })
+                              if not icon_names:
+                                  continue
+                              subprocess.run(
+                                  ["xcrun", "assetutil", "-p", str(car_path), "-o", str(dump_dir)],
+                                  check=False
+                              )
+                              if not any(dump_dir.rglob("*.png")):
+                                  for nm in icon_names:
+                                      subprocess.run(
+                                          ["xcrun", "assetutil", "--export", "png", "--asset", nm, str(car_path)],
+                                          cwd=dump_dir, check=False
+                                      )
+                              images_json = []
+                              for idx_i, png_f in enumerate(sorted(dump_dir.rglob("*.png"))):
+                                  try:
+                                      with Image.open(png_f) as im:
+                                          w, h = im.size
+                                          if w < 60 or h < 60:
+                                              continue
+                                          merged = Image.alpha_composite(
+                                              im.convert("RGBA"),
+                                              _build_gd_overlay(w, h, chosen_style),
+                                          )
+                                          out_name = f"Icon_{idx_i}_{w}x{h}.png"
+                                          merged.save(xcassets / out_name, format="PNG")
+                                          images_json.append({
+                                              "filename": out_name,
+                                              "idiom": "universal",
+                                              "scale": "1x",
+                                          })
+                                  except Exception:
+                                      pass
+                              if images_json:
+                                  (car_tmp / "AppIcon.xcassets" / "Contents.json").write_text("{}")
+                                  (xcassets / "Contents.json").write_text(json.dumps({"images": images_json, "info": {"version": 1, "author": "xcode"}}))
+                                  out_car_dir = car_tmp / "out"
+                                  out_car_dir.mkdir(exist_ok=True)
+                                  act = subprocess.run(
+                                      [
+                                          "xcrun", "actool",
+                                          "--compile", str(out_car_dir),
+                                          "--platform", "iphoneos",
+                                          "--minimum-deployment-target", "15.0",
+                                          "--app-icon", "AppIcon",
+                                          "--output-partial-info-plist", str(car_tmp / "partial.plist"),
+                                          str(car_tmp / "AppIcon.xcassets"),
+                                      ],
+                                      capture_output=True, text=True
+                                  )
+                                  built_car = out_car_dir / "Assets.car"
+                                  if act.returncode == 0 and built_car.exists():
+                                      shutil.copy2(built_car, car_path)
+                                      car_patched += 1
+                      print(f"GD icon overlay applied: png={patched_count}, car={car_patched} (style={chosen_style}).")
                   except Exception as ex:
                       print(f"Warning: icon overlay skipped: {ex}")
 
