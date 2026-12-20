@@ -283,7 +283,6 @@ jobs:
           python "$WORK/prep.py" "$WORK" "$GAME_DIR"
           rm -rf "$WORK/"*_parts "$WORK/extracted-"*
           df -h
-
       - name: Update shader toolchain lock and header
         continue-on-error: true
         shell: bash
@@ -376,8 +375,6 @@ jobs:
                   path.write_text("".join(out))
                   print(f"Polished touch UI in {path}")
 
-          # Palette from dark launcher theme (#07080C, #00E5FF, #FF2E93):
-          # Apply 'Port by GAMEDONG' without leading symbol and add 'BY GAMEDONG' on Play button if present in UI sources
           credit_swift = """// Port by GAMEDONG (no leading icon; #07080C / #00E5FF / #FF2E93)
           // Play credit: PLAY BY GAMEDONG
           """
@@ -464,11 +461,9 @@ jobs:
               if app_dirs:
                   app_dir = app_dirs[0]
 
-                  # Inject env.txt
                   (app_dir / "env.txt").write_text(env_txt, encoding="utf-8")
                   print(f"Injected env.txt:\n{env_txt.strip()}")
 
-                  # Inject mods cleanly supporting both "mods/..." and raw mod files
                   if has_mod:
                       top_entries = [p for p in mod_dir.iterdir() if p.name != "env.txt"]
                       has_mods_root = any(p.name.lower() == "mods" for p in top_entries)
@@ -486,9 +481,9 @@ jobs:
                               shutil.copy2(item, target)
                       print(f"Injected mods for Title ID {tid} into {app_dir}")
 
-                  # Set display name from game_name input or existing Info.plist + " BY GAMEDONG"
                   plist_path = app_dir / "Info.plist"
                   original_name = app_dir.stem
+                  plist_data = {}
                   if plist_path.exists():
                       with plist_path.open("rb") as f:
                           plist_data = plistlib.load(f)
@@ -500,7 +495,6 @@ jobs:
                       ).strip()
 
                       base_name = custom_game_name if custom_game_name else original_name
-
                       if not base_name.upper().endswith(suffix.strip().upper()):
                           new_name = f"{base_name}{suffix}"
                       else:
@@ -508,16 +502,9 @@ jobs:
 
                       plist_data["CFBundleDisplayName"] = new_name
                       plist_data["CFBundleName"] = new_name
-
-                      with plist_path.open("wb") as f:
-                          plistlib.dump(plist_data, f)
-
-                      print(f"Updated app display name: '{original_name}' -> '{new_name}'")
                   else:
                       base_name = custom_game_name if custom_game_name else original_name
                       new_name = base_name if base_name.upper().endswith(suffix.strip().upper()) else f"{base_name}{suffix}"
-
-                  # Generate & randomly apply GAMEDONG 'GD' style overlays (1..6) onto app icons with Pillow
                   try:
                       import random
                       from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -657,6 +644,26 @@ jobs:
 
                           return overlay
 
+                      def _build_base_cover(size: int, style_idx: int) -> Image.Image:
+                          img = Image.new("RGBA", (size, size), (7, 8, 12, 255))
+                          draw = ImageDraw.Draw(img)
+                          for y in range(size):
+                              t = y / max(1, size - 1)
+                              r = int(12 + 24 * t)
+                              g = int(16 + 38 * (1.0 - abs(t - 0.5) * 2.0))
+                              b = int(34 + 62 * t)
+                              draw.line([(0, y), (size, y)], fill=(r, g, b, 255))
+                          title_px = max(18, int(size * 0.24))
+                          font = _load_font(title_px)
+                          label = (base_name or "NX")[:2].upper()
+                          bbox = draw.textbbox((0, 0), label, font=font)
+                          tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+                          tx = (size - tw) / 2 - bbox[0]
+                          ty = (size - th) / 2 - bbox[1]
+                          draw.text((tx + 2, ty + 2), label, font=font, fill=(255, 46, 147, 255))
+                          draw.text((tx, ty), label, font=font, fill=(0, 229, 255, 255))
+                          return Image.alpha_composite(img, _build_gd_overlay(size, size, style_idx))
+
                       rng = random.Random(f"{base_name}_{tid}")
                       chosen_style = rng.randint(1, 6)
 
@@ -680,6 +687,29 @@ jobs:
                           except Exception as ex:
                               print(f"Warning: skipped compositing {png_path.name}: {ex}")
 
+                      if composited_count == 0:
+                          fallback_specs = [
+                              ("AppIcon60x60@2x.png", 120),
+                              ("AppIcon76x76@2x~ipad.png", 152),
+                          ]
+                          created_names = []
+                          for fname, px in fallback_specs:
+                              out_icon = app_dir / fname
+                              _build_base_cover(px, chosen_style).save(out_icon, format="PNG")
+                              created_names.append(fname.replace(".png", ""))
+                              composited_count += 1
+
+                          if plist_path.exists():
+                              plist_data.pop("CFBundleIconName", None)
+                              icon_dict = {
+                                  "CFBundlePrimaryIcon": {
+                                      "CFBundleIconFiles": created_names,
+                                      "CFBundleIconName": "AppIcon",
+                                  }
+                              }
+                              plist_data["CFBundleIcons"] = icon_dict
+                              plist_data["CFBundleIcons~ipad"] = icon_dict
+
                       print(
                           f"Applied embedded GD style #{chosen_style} to {composited_count} icon(s) for '{new_name}'."
                       )
@@ -688,7 +718,11 @@ jobs:
                   except Exception as ex:
                       print(f"Warning: embedded GD frame composite failed: {ex}")
 
-              # Repack IPA cleanly without duplicate entries
+                  if plist_path.exists():
+                      with plist_path.open("wb") as f:
+                          plistlib.dump(plist_data, f)
+                      print(f"Updated app display name: '{original_name}' -> '{new_name}'")
+
               repacked_ipa = work / "NxNative_repacked.ipa"
               with zipfile.ZipFile(repacked_ipa, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                   for file_item in sorted(tmp_path.rglob("*")):
