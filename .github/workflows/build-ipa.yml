@@ -667,48 +667,68 @@ jobs:
                       rng = random.Random(f"{base_name}_{tid}")
                       chosen_style = rng.randint(1, 6)
 
-                      icon_candidates = [
+                                            icon_candidates = [
                           p for p in app_dir.rglob("*.png")
                           if ("appicon" in p.name.lower() or p.name.lower() == "icon.png")
                       ]
 
+                      def _save_png_clean(img: Image.Image, dst: Path) -> bool:
+                          tmp_dst = dst.with_suffix(".tmp.png")
+                          rgb_or_rgba = img.convert("RGBA")
+                          rgb_or_rgba.save(tmp_dst, format="PNG", compress_level=6)
+                          if tmp_dst.exists() and tmp_dst.stat().st_size > 0:
+                              tmp_dst.replace(dst)
+                              return True
+                          tmp_dst.unlink(missing_ok=True)
+                          return False
+
                       composited_count = 0
+                      rebuilt_names = []
+
                       for png_path in icon_candidates:
                           try:
                               with Image.open(png_path) as base_im:
+                                  base_im.load()
                                   w, h = base_im.size
                                   if w <= 0 or h <= 0:
-                                      continue
-                                  base_rgba = base_im.convert("RGBA")
-                                  gd_overlay = _build_gd_overlay(w, h, chosen_style)
-                                  merged = Image.alpha_composite(base_rgba, gd_overlay)
-                                  merged.save(png_path, format="PNG")
+                                      raise ValueError("invalid icon dimensions")
+                                  merged = Image.alpha_composite(
+                                      base_im.convert("RGBA"),
+                                      _build_gd_overlay(w, h, chosen_style),
+                                  )
+                              if _save_png_clean(merged, png_path):
                                   composited_count += 1
                           except Exception as ex:
-                              print(f"Warning: skipped compositing {png_path.name}: {ex}")
+                              print(f"Warning: rebuilding broken icon {png_path.name}: {ex}")
+                              target_px = 152 if "ipad" in png_path.name.lower() or "76x76" in png_path.name.lower() else 120
+                              cover = _build_base_cover(target_px, chosen_style)
+                              if _save_png_clean(cover, png_path):
+                                  rebuilt_names.append(png_path.stem)
+                                  composited_count += 1
 
                       if composited_count == 0:
                           fallback_specs = [
                               ("AppIcon60x60@2x.png", 120),
                               ("AppIcon76x76@2x~ipad.png", 152),
                           ]
-                          created_names = []
                           for fname, px in fallback_specs:
                               out_icon = app_dir / fname
-                              _build_base_cover(px, chosen_style).save(out_icon, format="PNG")
-                              created_names.append(fname.replace(".png", ""))
-                              composited_count += 1
+                              cover = _build_base_cover(px, chosen_style)
+                              if _save_png_clean(cover, out_icon):
+                                  rebuilt_names.append(out_icon.stem)
+                                  composited_count += 1
 
-                          if plist_path.exists():
-                              plist_data.pop("CFBundleIconName", None)
-                              icon_dict = {
-                                  "CFBundlePrimaryIcon": {
-                                      "CFBundleIconFiles": created_names,
-                                      "CFBundleIconName": "AppIcon",
-                                  }
+                      if rebuilt_names and plist_path.exists():
+                          plist_data.pop("CFBundleIconName", None)
+                          icon_files = sorted(set(rebuilt_names))
+                          icon_dict = {
+                              "CFBundlePrimaryIcon": {
+                                  "CFBundleIconFiles": icon_files,
+                                  "CFBundleIconName": "AppIcon",
                               }
-                              plist_data["CFBundleIcons"] = icon_dict
-                              plist_data["CFBundleIcons~ipad"] = icon_dict
+                          }
+                          plist_data["CFBundleIcons"] = icon_dict
+                          plist_data["CFBundleIcons~ipad"] = icon_dict
 
                       print(
                           f"Applied embedded GD style #{chosen_style} to {composited_count} icon(s) for '{new_name}'."
