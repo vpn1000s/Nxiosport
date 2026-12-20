@@ -98,7 +98,12 @@ jobs:
         run: |
           set -euo pipefail
           sw_vers
-          xcodebuild
+          xcodebuild -version || true
+          xcodebuild -downloadComponent MetalToolchain || echo "Warning: MetalToolchain download skipped"
+          brew install xcodegen zstd spirv-cross unar glslang
+          python -m pip install --upgrade pip
+          python -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown pillow
+
       - name: Update shader toolchain lock and header
         continue-on-error: true
         shell: bash
