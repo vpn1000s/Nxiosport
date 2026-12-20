@@ -403,6 +403,10 @@ jobs:
           fi
 
           "${CMD[@]}"
+
+          mkdir -p "$WORK/saved_covers"
+          find "$GAME_DIR" "$RUNNER_TEMP" -maxdepth 4 -type f \( -iname "*icon*.jpg" -o -iname "*icon*.jpeg" -o -iname "*icon*.png" \) -exec cp -f {} "$WORK/saved_covers/" \; 2>/dev/null || true
+
           rm -rf "$GAME_DIR"
           df -h
 
@@ -412,7 +416,7 @@ jobs:
           fi
 
           cat << 'EOF' > "$WORK/inject.py"
-          import plistlib, shutil, sys, tempfile, zipfile
+          import os, plistlib, shutil, sys, tempfile, zipfile
           from pathlib import Path
 
           work = Path(sys.argv[1])
@@ -505,6 +509,7 @@ jobs:
                   else:
                       base_name = custom_game_name if custom_game_name else original_name
                       new_name = base_name if base_name.upper().endswith(suffix.strip().upper()) else f"{base_name}{suffix}"
+
                   try:
                       import random
                       from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -663,26 +668,65 @@ jobs:
                           draw.text((tx + 2, ty + 2), label, font=font, fill=(255, 46, 147, 255))
                           draw.text((tx, ty), label, font=font, fill=(0, 229, 255, 255))
                           return Image.alpha_composite(img, _build_gd_overlay(size, size, style_idx))
-                      rng = random.Random(f"{base_name}_{tid}")
-                      chosen_style = rng.randint(1, 6)
-
-                      icon_candidates = [
-                          p for p in app_dir.rglob("*.png")
-                          if ("appicon" in p.name.lower() or p.name.lower() == "icon.png")
-                      ]
-
                       def _save_png_clean(img: Image.Image, dst: Path) -> bool:
                           tmp_dst = dst.with_suffix(".tmp.png")
-                          rgb_or_rgba = img.convert("RGBA")
-                          rgb_or_rgba.save(tmp_dst, format="PNG", compress_level=6)
+                          img.convert("RGBA").save(tmp_dst, format="PNG", compress_level=6)
                           if tmp_dst.exists() and tmp_dst.stat().st_size > 0:
                               tmp_dst.replace(dst)
                               return True
                           tmp_dst.unlink(missing_ok=True)
                           return False
 
+                      def _find_best_game_cover(size: int, style_idx: int) -> Image.Image:
+                          roots = [
+                              work / "saved_covers",
+                              Path(os.environ.get("RUNNER_TEMP", "/Users/runner/work/_temp")) / "GameFiles",
+                              app_dir,
+                          ]
+                          candidates = []
+                          for root in roots:
+                              if root.exists():
+                                  for ext in ("*.jpg", "*.jpeg", "*.png", "*.webp"):
+                                      for p in root.rglob(ext):
+                                          if p.is_file() and "appicon" not in p.name.lower() and not p.name.endswith(".tmp.png"):
+                                              candidates.append(p)
+                          for cand in candidates:
+                              try:
+                                  with Image.open(cand) as im:
+                                      im.load()
+                                      w_c, h_c = im.size
+                                      if w_c >= 64 and h_c >= 64:
+                                          base_c = im.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+                                          print(f"Using real game cover: {cand.name} -> {size}x{size}")
+                                          return Image.alpha_composite(base_c, _build_gd_overlay(size, size, style_idx))
+                              except Exception:
+                                  continue
+                          return _build_base_cover(size, style_idx)
+
+                      rng = random.Random(f"{base_name}_{tid}")
+                      chosen_style = rng.randint(1, 6)
+
+                      icon_specs = [
+                          ("AppIcon-20@2x.png", 40),
+                          ("AppIcon-20@3x.png", 60),
+                          ("AppIcon-29@2x.png", 58),
+                          ("AppIcon-29@3x.png", 87),
+                          ("AppIcon-40@2x.png", 80),
+                          ("AppIcon-40@3x.png", 120),
+                          ("AppIcon60x60@2x.png", 120),
+                          ("AppIcon60x60@3x.png", 180),
+                          ("AppIcon76x76@2x~ipad.png", 152),
+                          ("AppIcon83.5x83.5@2x~ipad.png", 167),
+                          ("AppIcon1024.png", 1024),
+                      ]
+
+                      icon_candidates = [
+                          p for p in app_dir.rglob("*.png")
+                          if ("appicon" in p.name.lower() or p.name.lower() == "icon.png") and not p.name.endswith(".tmp.png")
+                      ]
+
                       composited_count = 0
-                      rebuilt_names = []
+                      written_names = []
 
                       for png_path in icon_candidates:
                           try:
@@ -697,37 +741,43 @@ jobs:
                                   )
                               if _save_png_clean(merged, png_path):
                                   composited_count += 1
+                                  written_names.append(png_path.stem)
                           except Exception as ex:
                               print(f"Warning: rebuilding broken icon {png_path.name}: {ex}")
-                              target_px = 152 if "ipad" in png_path.name.lower() or "76x76" in png_path.name.lower() else 120
-                              cover = _build_base_cover(target_px, chosen_style)
+                              px = 152 if "ipad" in png_path.name.lower() or "76x76" in png_path.name.lower() else 120
+                              cover = _find_best_game_cover(px, chosen_style)
                               if _save_png_clean(cover, png_path):
-                                  rebuilt_names.append(png_path.stem)
                                   composited_count += 1
+                                  written_names.append(png_path.stem)
 
-                      if composited_count == 0:
-                          fallback_specs = [
-                              ("AppIcon60x60@2x.png", 120),
-                              ("AppIcon76x76@2x~ipad.png", 152),
-                          ]
-                          for fname, px in fallback_specs:
-                              out_icon = app_dir / fname
-                              cover = _build_base_cover(px, chosen_style)
+                      for fname, px in icon_specs:
+                          out_icon = app_dir / fname
+                          if not out_icon.exists() or out_icon.stat().st_size == 0:
+                              cover = _find_best_game_cover(px, chosen_style)
                               if _save_png_clean(cover, out_icon):
-                                  rebuilt_names.append(out_icon.stem)
                                   composited_count += 1
+                                  written_names.append(out_icon.stem)
 
-                      if rebuilt_names and plist_path.exists():
+                      if plist_path.exists():
                           plist_data.pop("CFBundleIconName", None)
-                          icon_files = sorted(set(rebuilt_names))
-                          icon_dict = {
+                          primary_files = sorted({
+                              n for n in written_names
+                              if "ipad" not in n.lower() and "1024" not in n.lower()
+                          }) or ["AppIcon60x60@2x"]
+                          ipad_files = sorted({
+                              n for n in written_names
+                              if "ipad" in n.lower() or "76x76" in n.lower() or "83.5" in n.lower()
+                          }) or primary_files
+                          plist_data["CFBundleIcons"] = {
                               "CFBundlePrimaryIcon": {
-                                  "CFBundleIconFiles": icon_files,
-                                  "CFBundleIconName": "AppIcon",
+                                  "CFBundleIconFiles": primary_files,
                               }
                           }
-                          plist_data["CFBundleIcons"] = icon_dict
-                          plist_data["CFBundleIcons~ipad"] = icon_dict
+                          plist_data["CFBundleIcons~ipad"] = {
+                              "CFBundlePrimaryIcon": {
+                                  "CFBundleIconFiles": ipad_files,
+                              }
+                          }
 
                       print(
                           f"Applied embedded GD style #{chosen_style} to {composited_count} icon(s) for '{new_name}'."
@@ -753,7 +803,7 @@ jobs:
           EOF
 
           python "$WORK/inject.py" "$WORK" "$OUTPUT" "${MOD_TITLE_ID:-0100AD80208A8000}" "${PERF_PRESET:-}" "${GAME_NAME:-}"
-          rm -rf "$WORK/mod_extracted"
+          rm -rf "$WORK/mod_extracted" "$WORK/saved_covers"
           echo "IPA successfully created: $OUTPUT"
           ls -lh "$OUTPUT"
 
