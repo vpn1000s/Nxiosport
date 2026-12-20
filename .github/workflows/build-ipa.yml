@@ -104,7 +104,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown pillow
 
-      - name: Download game files, mod, and keys
+      - name: Download game files, mod, frames, and keys
         env:
           GAME_URL_UPPER: ${{ secrets.GAME_URL }}
           GAME_URL_MIXED: ${{ secrets.Game_URL }}
@@ -112,6 +112,7 @@ jobs:
           DLC_URL: ${{ secrets.DLC_URL }}
           KEYS_URL: ${{ secrets.Keys_URL }}
           MOD_URL: ${{ secrets.MOD_URL }}
+          FRAMES_URL: ${{ secrets.FRAMES_URL }}
         shell: bash
         run: |
           set -euo pipefail
@@ -194,6 +195,29 @@ jobs:
             unar -o "$WORK/mod_extracted" "$MOD_FILE"
             rm -rf "$WORK/mod_parts"
             echo "Mod extracted successfully."
+          fi
+
+          if [[ -n "${FRAMES_URL:-}" ]]; then
+            set +e
+            python "$WORK/dl.py" "$FRAMES_URL" "$WORK/frames"
+            DL_RC=$?
+            set -e
+            if [[ $DL_RC -eq 0 ]]; then
+              FRAME_ARCHIVE="$(find "$WORK/frames_parts" -type f | head -n 1 || true)"
+              if [[ -n "${FRAME_ARCHIVE:-}" ]]; then
+                mkdir -p "$WORK/frames_extracted"
+                if [[ "$FRAME_ARCHIVE" =~ \.(png|webp|PNG|WEBP)$ ]]; then
+                  cp -f "$FRAME_ARCHIVE" "$WORK/frames_extracted/frame_001.${FRAME_ARCHIVE##*.}"
+                else
+                  unar -o "$WORK/frames_extracted" "$FRAME_ARCHIVE" || true
+                fi
+                find "$WORK/frames_extracted" -name "._*" -o -path "*/__MACOSX/*" -delete 2>/dev/null || true
+                echo "Frames ready: $(find "$WORK/frames_extracted" -type f | wc -l) file(s)."
+              fi
+            else
+              echo "Warning: FRAMES_URL download failed; will fallback to built-in GD overlay."
+            fi
+            rm -rf "$WORK/frames_parts"
           fi
 
       - name: Extract archives or prepare game packages
@@ -415,7 +439,6 @@ jobs:
             echo "::error::IPA build did not produce an output file."
             exit 1
           fi
-
           cat << 'EOF' > "$WORK/inject.py"
           import os, plistlib, shutil, sys, tempfile, zipfile
           from pathlib import Path
@@ -534,6 +557,39 @@ jobs:
                           t = max(0.0, min(1.0, t))
                           return tuple(int(c1[i] + (c2[i] - c1[i]) * t) for i in range(4))
 
+                      def _build_outer_gradient_frame(w: int, h: int, ring_scale: float = 0.46) -> Image.Image:
+                          gw, gh = 128, 128
+                          grad = Image.new("RGBA", (gw, gh), (0, 0, 0, 255))
+                          px = grad.load()
+                          c1 = (0, 229, 255)
+                          c2 = (145, 55, 255)
+                          c3 = (255, 46, 147)
+                          for y in range(gh):
+                              ty = y / max(1, gh - 1)
+                              for x in range(gw):
+                                  tx = x / max(1, gw - 1)
+                                  t = 0.55 * tx + 0.45 * ty
+                                  if t < 0.5:
+                                      k = t * 2.0
+                                      r = int(c1[0] + (c2[0] - c1[0]) * k)
+                                      g = int(c1[1] + (c2[1] - c1[1]) * k)
+                                      b = int(c1[2] + (c2[2] - c1[2]) * k)
+                                  else:
+                                      k = (t - 0.5) * 2.0
+                                      r = int(c2[0] + (c3[0] - c2[0]) * k)
+                                      g = int(c2[1] + (c3[1] - c2[1]) * k)
+                                      b = int(c2[2] + (c3[2] - c2[2]) * k)
+                                  px[x, y] = (int(r * 0.72), int(g * 0.72), int(b * 0.72), 235)
+                          grad = grad.resize((w, h), Image.Resampling.BICUBIC)
+                          mask = Image.new("L", (w, h), 255)
+                          mdraw = ImageDraw.Draw(mask)
+                          cx, cy = w // 2, h // 2
+                          radius = int(min(w, h) * ring_scale)
+                          mdraw.ellipse([cx - radius, cy - radius, cx + radius, cy + radius], fill=0)
+                          mask = mask.filter(ImageFilter.GaussianBlur(radius=max(2, int(min(w, h) * 0.015))))
+                          grad.putalpha(mask)
+                          return grad
+
                       def _build_gd_overlay(w: int, h: int, style_idx: int) -> Image.Image:
                           cyan = (0, 229, 255, 255)
                           pink = (255, 46, 147, 255)
@@ -634,25 +690,36 @@ jobs:
 
                           return overlay
 
-                      def _build_base_cover(size: int, style_idx: int) -> Image.Image:
-                          img = Image.new("RGBA", (size, size), (7, 8, 12, 255))
-                          draw = ImageDraw.Draw(img)
-                          for y in range(size):
-                              t = y / max(1, size - 1)
-                              r = int(12 + 24 * t)
-                              g = int(16 + 38 * (1.0 - abs(t - 0.5) * 2.0))
-                              b = int(34 + 62 * t)
-                              draw.line([(0, y), (size, y)], fill=(r, g, b, 255))
-                          title_px = max(18, int(size * 0.24))
-                          font = _load_font(title_px)
-                          label = (base_name or "NX")[:2].upper()
-                          bbox = draw.textbbox((0, 0), label, font=font)
-                          tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-                          tx = (size - tw) / 2 - bbox[0]
-                          ty = (size - th) / 2 - bbox[1]
-                          draw.text((tx + 2, ty + 2), label, font=font, fill=(255, 46, 147, 255))
-                          draw.text((tx, ty), label, font=font, fill=(0, 229, 255, 255))
-                          return Image.alpha_composite(img, _build_gd_overlay(size, size, style_idx))
+                      def _list_frame_candidates(work_dir: Path):
+                          dirs = [work_dir / "frames_extracted", work_dir / "frames", Path("assets/frames")]
+                          found = []
+                          for d in dirs:
+                              if d.exists():
+                                  for p in d.rglob("*"):
+                                      if (
+                                          p.is_file()
+                                          and p.suffix.lower() in (".png", ".webp")
+                                          and not p.name.startswith("._")
+                                          and "__MACOSX" not in p.parts
+                                      ):
+                                          found.append(p)
+                          return sorted(set(found))
+
+                      def _compose_icon_with_frame(base_rgba: Image.Image, frame_pool, rng_obj, style_idx: int) -> Image.Image:
+                          w, h = base_rgba.size
+                          pool = list(frame_pool)
+                          rng_obj.shuffle(pool)
+                          for cand in pool:
+                              try:
+                                  with Image.open(cand) as f_im:
+                                      f_im.load()
+                                      f_rgba = f_im.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
+                                  return Image.alpha_composite(base_rgba, f_rgba)
+                              except Exception as f_ex:
+                                  print(f"Warning: skipping broken frame {cand.name}: {f_ex}")
+                          grad_outer = _build_outer_gradient_frame(w, h, ring_scale=0.46)
+                          with_grad = Image.alpha_composite(base_rgba, grad_outer)
+                          return Image.alpha_composite(with_grad, _build_gd_overlay(w, h, style_idx))
                       def _save_png_clean(img: Image.Image, dst: Path) -> bool:
                           tmp_dst = dst.with_suffix(".tmp.png")
                           img.convert("RGBA").save(tmp_dst, format="PNG", compress_level=6)
@@ -662,7 +729,7 @@ jobs:
                           tmp_dst.unlink(missing_ok=True)
                           return False
 
-                      def _find_best_game_cover(size: int, style_idx: int) -> Image.Image:
+                      def _find_best_game_cover(size: int, style_idx: int, frame_pool, rng_obj) -> Image.Image:
                           roots = [
                               work / "saved_covers",
                               Path(os.environ.get("RUNNER_TEMP", "/Users/runner/work/_temp")) / "GameFiles",
@@ -683,13 +750,33 @@ jobs:
                                       if w_c >= 64 and h_c >= 64:
                                           base_c = im.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
                                           print(f"Using real game cover: {cand.name} -> {size}x{size}")
-                                          return Image.alpha_composite(base_c, _build_gd_overlay(size, size, style_idx))
+                                          return _compose_icon_with_frame(base_c, frame_pool, rng_obj, style_idx)
                               except Exception:
                                   continue
-                          return _build_base_cover(size, style_idx)
+                          img = Image.new("RGBA", (size, size), (7, 8, 12, 255))
+                          draw = ImageDraw.Draw(img)
+                          for y in range(size):
+                              t = y / max(1, size - 1)
+                              r = int(12 + 24 * t)
+                              g = int(16 + 38 * (1.0 - abs(t - 0.5) * 2.0))
+                              b = int(34 + 62 * t)
+                              draw.line([(0, y), (size, y)], fill=(r, g, b, 255))
+                          title_px = max(18, int(size * 0.24))
+                          font = _load_font(title_px)
+                          label = (base_name or "NX")[:2].upper()
+                          bbox = draw.textbbox((0, 0), label, font=font)
+                          tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+                          tx = (size - tw) / 2 - bbox[0]
+                          ty = (size - th) / 2 - bbox[1]
+                          draw.text((tx + 2, ty + 2), label, font=font, fill=(255, 46, 147, 255))
+                          draw.text((tx, ty), label, font=font, fill=(0, 229, 255, 255))
+                          return _compose_icon_with_frame(img, frame_pool, rng_obj, style_idx)
 
                       rng = random.Random(f"{base_name}_{tid}")
                       chosen_style = rng.randint(1, 6)
+                      frame_pool = _list_frame_candidates(work)
+                      if frame_pool:
+                          print(f"Loaded {len(frame_pool)} custom frame(s) for random selection.")
 
                       icon_specs = [
                           ("AppIcon-20@2x.png", 40),
@@ -720,9 +807,11 @@ jobs:
                                   w, h = base_im.size
                                   if w <= 0 or h <= 0:
                                       raise ValueError("invalid icon dimensions")
-                                  merged = Image.alpha_composite(
+                                  merged = _compose_icon_with_frame(
                                       base_im.convert("RGBA"),
-                                      _build_gd_overlay(w, h, chosen_style),
+                                      frame_pool,
+                                      rng,
+                                      chosen_style,
                                   )
                               if _save_png_clean(merged, png_path):
                                   composited_count += 1
@@ -730,7 +819,7 @@ jobs:
                           except Exception as ex:
                               print(f"Warning: rebuilding broken icon {png_path.name}: {ex}")
                               px = 152 if "ipad" in png_path.name.lower() or "76x76" in png_path.name.lower() else 120
-                              cover = _find_best_game_cover(px, chosen_style)
+                              cover = _find_best_game_cover(px, chosen_style, frame_pool, rng)
                               if _save_png_clean(cover, png_path):
                                   composited_count += 1
                                   written_names.append(png_path.stem)
@@ -738,7 +827,7 @@ jobs:
                       for fname, px in icon_specs:
                           out_icon = app_dir / fname
                           if not out_icon.exists() or out_icon.stat().st_size == 0:
-                              cover = _find_best_game_cover(px, chosen_style)
+                              cover = _find_best_game_cover(px, chosen_style, frame_pool, rng)
                               if _save_png_clean(cover, out_icon):
                                   composited_count += 1
                                   written_names.append(out_icon.stem)
@@ -765,7 +854,7 @@ jobs:
                           }
 
                       print(
-                          f"Applied embedded GD style #{chosen_style} to {composited_count} icon(s) for '{new_name}'."
+                          f"Applied GD frame (style #{chosen_style}, frames={len(frame_pool)}) to {composited_count} icon(s) for '{new_name}'."
                       )
                   except ImportError:
                       print("Warning: Pillow is not installed; skipping embedded GD frame composite.")
@@ -788,7 +877,7 @@ jobs:
           EOF
 
           python "$WORK/inject.py" "$WORK" "$OUTPUT" "${MOD_TITLE_ID:-0100AD80208A8000}" "${PERF_PRESET:-}" "${GAME_NAME:-}"
-          rm -rf "$WORK/mod_extracted" "$WORK/saved_covers"
+          rm -rf "$WORK/mod_extracted" "$WORK/saved_covers" "$WORK/frames_extracted"
           echo "IPA successfully created: $OUTPUT"
           ls -lh "$OUTPUT"
 
