@@ -104,6 +104,185 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown pillow
 
+      - name: Download game files, mod, and keys
+        env:
+          GAME_URL_UPPER: ${{ secrets.GAME_URL }}
+          GAME_URL_MIXED: ${{ secrets.Game_URL }}
+          UPDATE_URL: ${{ secrets.Update_URL }}
+          DLC_URL: ${{ secrets.DLC_URL }}
+          KEYS_URL: ${{ secrets.Keys_URL }}
+          MOD_URL: ${{ secrets.MOD_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          mkdir -p "$WORK"
+          GAME_URL="${GAME_URL_UPPER:-${GAME_URL_MIXED:-}}"
+
+          cat << 'EOF' > "$WORK/dl.py"
+          import re, sys, subprocess
+          from pathlib import Path
+          from urllib.parse import urlparse, parse_qs
+
+          raw_urls = sys.argv[1].strip()
+          out_prefix = sys.argv[2]
+          urls = [u.strip() for u in re.split(r"[\s,]+", raw_urls) if u.strip()]
+
+          if not urls:
+              sys.exit("No valid URLs provided.")
+
+          for idx, url in enumerate(urls, start=1):
+              parsed = urlparse(url)
+              query = parse_qs(parsed.query)
+              fid = None
+
+              if parsed.netloc.lower() in ("drive.google.com", "www.drive.google.com"):
+                  m = re.search(r"/file/d/([^/]+)", parsed.path)
+                  if m:
+                      fid = m.group(1)
+                  elif query.get("id"):
+                      fid = query["id"][0]
+
+              if not fid and re.fullmatch(r"[-A-Za-z0-9_]{20,}", url):
+                  fid = url
+
+              part_dir = Path(f"{out_prefix}_parts")
+              part_dir.mkdir(parents=True, exist_ok=True)
+
+              if fid:
+                  print(f"Downloading part {idx}/{len(urls)} from Google Drive...")
+                  subprocess.run(["gdown", fid, "-O", str(part_dir) + "/"], check=True)
+              else:
+                  fname = Path(parsed.path).name or f"part_{idx:03d}.bin"
+                  target = part_dir / fname
+                  print(f"Downloading part {idx}/{len(urls)} ({fname})...")
+                  subprocess.run(["curl", "-fL", "--retry", "3", "--retry-delay", "2", "-A", "Mozilla/5.0", url, "-o", str(target)], check=True)
+          EOF
+
+          download_parts() {
+            local urls="$1"
+            local label="$2"
+            if [[ -z "${urls:-}" ]]; then
+              echo "::error::A required download URL ($label) is empty."
+              exit 1
+            fi
+            python "$WORK/dl.py" "$urls" "$WORK/$label"
+            ls -lh "$WORK/${label}_parts"
+          }
+
+          download_parts "$GAME_URL" "game"
+
+          if [[ -n "${KEYS_URL:-}" ]]; then
+            python "$WORK/dl.py" "$KEYS_URL" "$WORK/keys"
+            KEY_FILE="$(find "$WORK/keys_parts" -type f | head -n 1)"
+            cp -f "$KEY_FILE" "$WORK/prod.keys"
+            chmod 600 "$WORK/prod.keys"
+          fi
+
+          if [[ -n "${UPDATE_URL:-}" ]]; then
+            download_parts "$UPDATE_URL" "update"
+          fi
+
+          if [[ -n "${DLC_URL:-}" ]]; then
+            download_parts "$DLC_URL" "dlc"
+          fi
+
+          if [[ -n "${MOD_URL:-}" ]]; then
+            python "$WORK/dl.py" "$MOD_URL" "$WORK/mod"
+            MOD_FILE="$(find "$WORK/mod_parts" -type f | head -n 1)"
+            mkdir -p "$WORK/mod_extracted"
+            unar -o "$WORK/mod_extracted" "$MOD_FILE"
+            rm -rf "$WORK/mod_parts"
+            echo "Mod extracted successfully."
+          fi
+
+      - name: Extract archives or prepare game packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          mkdir -p "$GAME_DIR"
+
+          cat << 'EOF' > "$WORK/prep.py"
+          import re, shutil, subprocess, sys
+          from pathlib import Path
+
+          work = Path(sys.argv[1])
+          game_dir = Path(sys.argv[2])
+          exts = {".nsp", ".xci", ".nsz", ".xcz", ".nup"}
+          rars = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")
+
+          def add_pkg(src, label):
+              dst = game_dir / src.name
+              if dst.exists():
+                  raise SystemExit("Duplicate package: " + src.name)
+              shutil.copy2(src, dst)
+              print(f"Added {label}: {dst.name}")
+
+          def pick_first_archive(files):
+              for pat in (r"\.part0*1\.rar$", r"\.001$", r"\.rar$", r"\.zip$", r"\.7z$"):
+                  matches = sorted(f for f in files if re.search(pat, f.name, re.IGNORECASE))
+                  if matches:
+                      return matches[0]
+              return sorted(files)[0]
+
+          def proc(label):
+              pdir = work / f"{label}_parts"
+              if not pdir.exists():
+                  return
+              files = [f for f in pdir.iterdir() if f.is_file()]
+              if not files:
+                  return
+
+              first_file = pick_first_archive(files)
+              with first_file.open("rb") as f:
+                  sig = f.read(8)
+
+              is_rar = any(sig.startswith(m) for m in rars)
+              is_zip = sig.startswith(b"PK\x03\x04")
+              is_7z = sig.startswith(b"7z\xbc\xaf\x27\x1c")
+              is_split = bool(re.search(r"\.(part\d+\.rar|\d{3}|z\d{2}|r\d{2})$", first_file.name, re.IGNORECASE))
+
+              if is_rar or is_zip or is_7z or is_split:
+                  edir = work / f"extracted-{label}"
+                  edir.mkdir(parents=True, exist_ok=True)
+                  print(f"Extracting {label} starting from {first_file.name} ({len(files)} file(s))...")
+                  subprocess.run(["unar", "-o", str(edir), str(first_file)], check=True)
+                  pkgs = sorted(p for p in edir.rglob("*") if p.is_file() and p.suffix.lower() in exts)
+                  if pkgs:
+                      for p in pkgs:
+                          add_pkg(p, label)
+                  else:
+                      exefs = list(edir.rglob("exefs"))
+                      if exefs:
+                          root = exefs[0].parent
+                          for sub in ("exefs", "romfs"):
+                              s = root / sub
+                              if s.exists():
+                                  shutil.copytree(s, game_dir / sub, dirs_exist_ok=True)
+                      else:
+                          raise SystemExit(f"No valid packages in {label}")
+              else:
+                  for f in sorted(files):
+                      if f.suffix.lower() in exts:
+                          add_pkg(f, label)
+                      else:
+                          with f.open("rb") as fp:
+                              s = fp.read(8)
+                          ext = ".xci" if s[:4] == b"HEAD" else (".nup" if s[:3] == b"NUP" else ".nsp")
+                          dst = game_dir / f"{label}_{f.stem}{ext}"
+                          shutil.copy2(f, dst)
+                          print(f"Added direct: {dst.name}")
+
+          proc("game")
+          proc("update")
+          proc("dlc")
+          EOF
+
+          python "$WORK/prep.py" "$WORK" "$GAME_DIR"
+          rm -rf "$WORK/"*_parts "$WORK/extracted-"*
+          df -h
       - name: Update shader toolchain lock and header
         continue-on-error: true
         shell: bash
@@ -128,6 +307,7 @@ jobs:
           WORK="$RUNNER_TEMP/nxnative"
           GAME_DIR="$RUNNER_TEMP/GameFiles"
           OUTPUT="$RUNNER_TEMP/NxNative.ipa"
+          mkdir -p "$WORK" "$GAME_DIR"
 
           cat << 'EOF' > "$WORK/patch.py"
           import re
