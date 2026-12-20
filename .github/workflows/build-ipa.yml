@@ -663,11 +663,10 @@ jobs:
                           draw.text((tx + 2, ty + 2), label, font=font, fill=(255, 46, 147, 255))
                           draw.text((tx, ty), label, font=font, fill=(0, 229, 255, 255))
                           return Image.alpha_composite(img, _build_gd_overlay(size, size, style_idx))
-
                       rng = random.Random(f"{base_name}_{tid}")
                       chosen_style = rng.randint(1, 6)
 
-                                            icon_candidates = [
+                      icon_candidates = [
                           p for p in app_dir.rglob("*.png")
                           if ("appicon" in p.name.lower() or p.name.lower() == "icon.png")
                       ]
