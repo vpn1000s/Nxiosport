@@ -382,11 +382,17 @@ jobs:
               if changed:
                   path.write_text("".join(out))
 
+          badge_hook_swift = '/* gd_credit_badge hook */ if let badgeImg = UIImage(named: "gd_credit_badge") { let v = UIImageView(image: badgeImg); v.contentMode = .scaleAspectFit; v.tag = 99421; view.addSubview(v) }\n'
+          badge_hook_m = '/* gd_credit_badge hook */ UIImage *badgeImg = [UIImage imageNamed:@"gd_credit_badge"]; if (badgeImg) { UIImageView *v = [[UIImageView alloc] initWithImage:badgeImg]; v.contentMode = UIViewContentModeScaleAspectFit; v.tag = 99421; [self.view addSubview:v]; }\n'
           for path in ios_root.rglob("*"):
               if path.suffix.lower() not in (".swift", ".m") or path.name in ("nvn_mtl.m", "DmGamepad.m"):
                   continue
               text = path.read_text(errors="replace")
               updated = re.sub(r"\s*(PORT\s+)?BY\s+GAMEDONG", "", text, flags=re.IGNORECASE)
+              if path.suffix.lower() == ".swift" and "viewDidAppear" in updated and "gd_credit_badge hook" not in updated:
+                  updated = re.sub(r"(override\s+func\s+viewDidAppear\([^\)]*\)[^{]*\{)", r"\1\n" + badge_hook_swift, updated, count=1)
+              elif path.suffix.lower() == ".m" and "viewDidAppear:" in updated and "gd_credit_badge hook" not in updated:
+                  updated = re.sub(r"(-\s*\(void\)viewDidAppear:\([^\)]*\)[^{]*\{)", r"\1\n" + badge_hook_m, updated, count=1)
               if updated != text:
                   path.write_text(updated)
           EOF
@@ -499,20 +505,33 @@ jobs:
                       found.extend(p for p in d.rglob("*") if p.is_file() and p.suffix.lower() in (".png", ".webp") and not p.name.startswith("._") and "__MACOSX" not in p.parts)
               return sorted(set(found))
 
-          def _compose_icon_with_frame(base_rgba: Image.Image, frame_pool, rng_obj, style_idx: int) -> Image.Image:
+          def _compose_icon_with_frame(base_rgba: Image.Image, frame_pool, rng_obj, style_idx: int, badge_rgba=None) -> Image.Image:
               w, h = base_rgba.size
               base = base_rgba.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
               pool = list(frame_pool)
               rng_obj.shuffle(pool)
+              composed = None
               for cand in pool:
                   try:
                       with Image.open(cand) as f_im:
                           f_im.load()
-                          return Image.alpha_composite(base, f_im.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS))
+                          composed = Image.alpha_composite(base, f_im.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS))
+                          break
                   except Exception:
                       continue
-              with_grad = Image.alpha_composite(base, _build_outer_gradient_frame(w, h, ring_scale=0.46))
-              return Image.alpha_composite(with_grad, _build_gd_overlay(w, h, style_idx))
+              if composed is None:
+                  with_grad = Image.alpha_composite(base, _build_outer_gradient_frame(w, h, ring_scale=0.46))
+                  composed = Image.alpha_composite(with_grad, _build_gd_overlay(w, h, style_idx))
+              if badge_rgba is not None and w >= 120:
+                  bw = max(24, int(w * 0.42))
+                  bh = max(12, int(badge_rgba.height * (bw / max(1, badge_rgba.width))))
+                  if bh > int(h * 0.28):
+                      bh = int(h * 0.28)
+                      bw = max(24, int(badge_rgba.width * (bh / max(1, badge_rgba.height))))
+                  b_res = badge_rgba.resize((bw, bh), Image.Resampling.LANCZOS)
+                  composed = Image.alpha_composite(composed, Image.new("RGBA", (w, h), (0, 0, 0, 0)))
+                  composed.paste(b_res, (int(w * 0.04), h - bh - int(h * 0.04)), b_res)
+              return composed
 
           def _save_png_clean(img: Image.Image, dst: Path) -> bool:
               tmp = dst.with_suffix(".tmp.png")
@@ -543,6 +562,7 @@ jobs:
                               target.parent.mkdir(parents=True, exist_ok=True)
                               shutil.copy2(item, target)
 
+                  badge_rgba = None
                   badge_src = next(
                       (
                           p for p in (
@@ -596,7 +616,7 @@ jobs:
                           with Image.open(p) as im:
                               im.load()
                               rgba = im.convert("RGBA")
-                          composed = _compose_icon_with_frame(rgba, frame_pool, rng, style_idx)
+                          composed = _compose_icon_with_frame(rgba, frame_pool, rng, style_idx, badge_rgba)
                           if _is_nearly_black(composed):
                               continue
                           if _save_png_clean(composed, p):
@@ -636,15 +656,20 @@ jobs:
                           with Image.open(master_icon) as m_im:
                               m_im.load()
                               base = m_im.convert("RGBA").resize((px, px), Image.Resampling.LANCZOS)
-                          composed = _compose_icon_with_frame(base, frame_pool, rng, style_idx)
+                          composed = _compose_icon_with_frame(base, frame_pool, rng, style_idx, badge_rgba)
                       else:
                           base = Image.new("RGBA", (px, px), (7, 8, 12, 255))
-                          composed = _compose_icon_with_frame(base, frame_pool, rng, style_idx)
+                          composed = _compose_icon_with_frame(base, frame_pool, rng, style_idx, badge_rgba)
                       out_icon.unlink(missing_ok=True)
                       if _save_png_clean(composed, out_icon):
                           written.append(out_icon.stem)
                           written_set.add(out_icon.stem)
                           print(f"Repaired icon: {fname} ({px}x{px})")
+
+                  assets_car = app_dir / "Assets.car"
+                  if assets_car.exists():
+                      assets_car.unlink(missing_ok=True)
+                      print("Removed Assets.car so iPadOS uses updated AppIcon*.png")
 
                   if plist_path.exists():
                       plist_data.pop("CFBundleIconName", None)
