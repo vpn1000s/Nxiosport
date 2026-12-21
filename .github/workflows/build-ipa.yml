@@ -104,7 +104,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown pillow
 
-      - name: Download game files, mod, frames, badge, and keys
+      - name: Download game files, mod, custom icon, frames, and keys
         env:
           GAME_URL_UPPER: ${{ secrets.GAME_URL }}
           GAME_URL_MIXED: ${{ secrets.Game_URL }}
@@ -112,8 +112,8 @@ jobs:
           DLC_URL: ${{ secrets.DLC_URL }}
           KEYS_URL: ${{ secrets.Keys_URL }}
           MOD_URL: ${{ secrets.MOD_URL }}
+          ICON_URL: ${{ secrets.ICON_URL }}
           FRAMES_URL: ${{ secrets.FRAMES_URL }}
-          BADGE_URL: ${{ secrets.BADGE_URL }}
         shell: bash
         run: |
           set -euo pipefail
@@ -178,6 +178,24 @@ jobs:
             rm -rf "$WORK/mod_parts"
           fi
 
+          if [[ -n "${ICON_URL:-}" ]]; then
+            set +e
+            python "$WORK/dl.py" "$ICON_URL" "$WORK/custom_icon"
+            ICON_RC=$?
+            set -e
+            if [[ $ICON_RC -eq 0 ]]; then
+              ICON_FILE="$(find "$WORK/custom_icon_parts" -type f | head -n 1 || true)"
+              if [[ -n "${ICON_FILE:-}" ]]; then
+                mkdir -p "$WORK/icon_out"
+                cp -f "$ICON_FILE" "$WORK/icon_out/custom_icon.png"
+                echo "ICON_URL ready: $WORK/icon_out/custom_icon.png"
+              fi
+            else
+              echo "Warning: ICON_URL download failed."
+            fi
+            rm -rf "$WORK/custom_icon_parts"
+          fi
+
           if [[ -n "${FRAMES_URL:-}" ]]; then
             set +e
             python "$WORK/dl.py" "$FRAMES_URL" "$WORK/frames"
@@ -193,30 +211,9 @@ jobs:
                   unar -o "$WORK/frames_extracted" "$FRAME_ARCHIVE" || true
                 fi
                 find "$WORK/frames_extracted" -name "._*" -o -path "*/__MACOSX/*" -delete 2>/dev/null || true
-                echo "Frames ready: $(find "$WORK/frames_extracted" -type f | wc -l) file(s)."
               fi
-            else
-              echo "Warning: FRAMES_URL download failed; fallback to built-in GD overlay."
             fi
             rm -rf "$WORK/frames_parts"
-          fi
-
-          if [[ -n "${BADGE_URL:-}" ]]; then
-            set +e
-            python "$WORK/dl.py" "$BADGE_URL" "$WORK/badge"
-            BADGE_RC=$?
-            set -e
-            if [[ $BADGE_RC -eq 0 ]]; then
-              BADGE_FILE="$(find "$WORK/badge_parts" -type f | head -n 1 || true)"
-              if [[ -n "${BADGE_FILE:-}" ]]; then
-                mkdir -p "$WORK/badge_out"
-                cp -f "$BADGE_FILE" "$WORK/badge_out/gd_credit_badge.png"
-                echo "BADGE_URL ready: $WORK/badge_out/gd_credit_badge.png"
-              fi
-            else
-              echo "Warning: BADGE_URL download failed."
-            fi
-            rm -rf "$WORK/badge_parts"
           fi
 
       - name: Extract archives or prepare game packages
@@ -382,46 +379,12 @@ jobs:
               if changed:
                   path.write_text("".join(out))
 
-          badge_hook_swift = (
-              '/* gd_credit_badge under play safe */ '
-              'if let badgeImg = UIImage(named: "gd_credit_badge"), view.viewWithTag(99421) == nil { '
-              'var playBtn: UIButton? = nil; '
-              'func findPlay(_ sub: UIView) { '
-              'for child in sub.subviews { '
-              'if let b = child as? UIButton, (b.currentTitle?.localizedCaseInsensitiveContains("play") == true || (b.bounds.width > 120 && b.bounds.height >= 36)) { playBtn = b; return } '
-              'findPlay(child) } }; '
-              'findPlay(view); '
-              'if let anchor = playBtn { '
-              'let v = UIImageView(image: badgeImg); '
-              'let maxW = min(max(anchor.bounds.width * 0.75, 96.0), 160.0); '
-              'let ratio = badgeImg.size.height / max(1.0, badgeImg.size.width); '
-              'let bw = maxW; '
-              'let bh = min(bw * ratio, 38.0); '
-              'let cx = anchor.center.x - (bw / 2.0); '
-              'let ty = anchor.frame.maxY + 12.0; '
-              'v.frame = CGRect(x: max(12.0, cx), y: min(ty, view.bounds.height - bh - 16.0), width: bw, height: bh); '
-              'v.contentMode = .scaleAspectFit; v.alpha = 0.95; v.tag = 99421; '
-              'v.isUserInteractionEnabled = false; '
-              'v.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleBottomMargin]; '
-              'view.addSubview(v) } }\n'
-          )
-          skip_tokens = ("metal", "renderer", "game", "emulation", "nvn_mtl", "dmgamepad", "appdelegate", "scenedelegate")
-          launcher_tokens = ("launcher", "menu", "home", "title", "picker", "library")
-
+          # ล้างแท็ก BY GAMEDONG ในโค้ด โดยไม่แทรก UIImageView ทับ viewDidAppear เพื่อกันจอดำ
           for path in ios_root.rglob("*"):
               if path.suffix.lower() not in (".swift", ".m"):
                   continue
-              low = path.name.lower()
               text = path.read_text(errors="replace")
               updated = re.sub(r"\s*(PORT\s+)?BY\s+GAMEDONG", "", text, flags=re.IGNORECASE)
-              if not any(k in low for k in skip_tokens) and any(k in low for k in launcher_tokens):
-                  if path.suffix.lower() == ".swift" and "viewDidAppear" in updated and "gd_credit_badge under play safe" not in updated:
-                      updated = re.sub(
-                          r"(override\s+func\s+viewDidAppear\([^\)]*\)[^{]*\{)",
-                          r"\1\n" + badge_hook_swift,
-                          updated,
-                          count=1,
-                      )
               if updated != text:
                   path.write_text(updated)
           EOF
@@ -534,8 +497,10 @@ jobs:
                       found.extend(p for p in d.rglob("*") if p.is_file() and p.suffix.lower() in (".png", ".webp") and not p.name.startswith("._") and "__MACOSX" not in p.parts)
               return sorted(set(found))
 
-          def _compose_icon_with_frame(base_rgba: Image.Image, frame_pool, rng_obj, style_idx: int, badge_rgba=None) -> Image.Image:
+          def _compose_icon_with_frame(base_rgba: Image.Image, frame_pool, rng_obj, style_idx: int, custom_icon_rgba=None) -> Image.Image:
               w, h = base_rgba.size
+              if custom_icon_rgba is not None:
+                  return custom_icon_rgba.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
               base = base_rgba.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
               pool = list(frame_pool)
               rng_obj.shuffle(pool)
@@ -551,14 +516,6 @@ jobs:
               if composed is None:
                   with_grad = Image.alpha_composite(base, _build_outer_gradient_frame(w, h, ring_scale=0.46))
                   composed = Image.alpha_composite(with_grad, _build_gd_overlay(w, h, style_idx))
-              if badge_rgba is not None and w >= 120:
-                  bw = max(24, int(w * 0.42))
-                  bh = max(12, int(badge_rgba.height * (bw / max(1, badge_rgba.width))))
-                  if bh > int(h * 0.28):
-                      bh = int(h * 0.28)
-                      bw = max(24, int(badge_rgba.width * (bh / max(1, badge_rgba.height))))
-                  b_res = badge_rgba.resize((bw, bh), Image.Resampling.LANCZOS)
-                  composed.paste(b_res, (int(w * 0.04), h - bh - int(h * 0.04)), b_res)
               return composed
 
           def _save_png_clean(img: Image.Image, dst: Path) -> bool:
@@ -590,27 +547,25 @@ jobs:
                               target.parent.mkdir(parents=True, exist_ok=True)
                               shutil.copy2(item, target)
 
-                  badge_src = next(
+                  custom_icon_rgba = None
+                  custom_icon_src = next(
                       (
                           p for p in (
-                              work / "badge_out/gd_credit_badge.png",
-                              work / "frames_extracted/gd_credit_badge.png",
-                              Path("assets/gd_credit_badge.png"),
+                              work / "icon_out/custom_icon.png",
+                              Path("assets/custom_icon.png"),
                           )
                           if p.exists() and p.stat().st_size > 0
                       ),
                       None,
                   )
-                  if badge_src:
+                  if custom_icon_src:
                       try:
-                          with Image.open(badge_src) as b_im:
-                              b_im.load()
-                              badge_rgba = b_im.convert("RGBA")
-                          for fname in ("gd_credit_badge.png", "gd_credit_badge@2x.png", "gd_credit_badge@3x.png"):
-                              _save_png_clean(badge_rgba, app_dir / fname)
-                          print(f"Injected credit badge from {badge_src}")
+                          with Image.open(custom_icon_src) as c_im:
+                              c_im.load()
+                              custom_icon_rgba = c_im.convert("RGBA")
+                          print(f"Using custom icon from {custom_icon_src}")
                       except Exception as e:
-                          print(f"Badge skip: {e}")
+                          print(f"Custom icon skip: {e}")
 
                   plist_path = app_dir / "Info.plist"
                   plist_data = plistlib.load(plist_path.open("rb")) if plist_path.exists() else {}
@@ -643,7 +598,7 @@ jobs:
                           with Image.open(p) as im:
                               im.load()
                               rgba = im.convert("RGBA")
-                          composed = _compose_icon_with_frame(rgba, frame_pool, rng, style_idx, None)
+                          composed = _compose_icon_with_frame(rgba, frame_pool, rng, style_idx, custom_icon_rgba)
                           if _is_nearly_black(composed):
                               continue
                           if _save_png_clean(composed, p):
@@ -683,10 +638,10 @@ jobs:
                           with Image.open(master_icon) as m_im:
                               m_im.load()
                               base = m_im.convert("RGBA").resize((px, px), Image.Resampling.LANCZOS)
-                          composed = _compose_icon_with_frame(base, frame_pool, rng, style_idx, None)
+                          composed = _compose_icon_with_frame(base, frame_pool, rng, style_idx, custom_icon_rgba)
                       else:
                           base = Image.new("RGBA", (px, px), (7, 8, 12, 255))
-                          composed = _compose_icon_with_frame(base, frame_pool, rng, style_idx, None)
+                          composed = _compose_icon_with_frame(base, frame_pool, rng, style_idx, custom_icon_rgba)
                       out_icon.unlink(missing_ok=True)
                       if _save_png_clean(composed, out_icon):
                           written.append(out_icon.stem)
@@ -718,7 +673,7 @@ jobs:
           EOF
 
           python "$WORK/inject.py" "$WORK" "$OUTPUT" "${MOD_TITLE_ID:-0100AD80208A8000}" "${PERF_PRESET:-}" "${GAME_NAME:-}"
-          rm -rf "$WORK/mod_extracted" "$WORK/saved_covers" "$WORK/frames_extracted" "$WORK/badge_out"
+          rm -rf "$WORK/mod_extracted" "$WORK/saved_covers" "$WORK/frames_extracted" "$WORK/icon_out"
           ls -lh "$OUTPUT"
 
       - name: Prepare IPA artifact and file name
