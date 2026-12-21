@@ -104,7 +104,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown pillow
 
-      - name: Download game files, mod, frames, and keys
+      - name: Download game files, mod, frames, badge, and keys
         env:
           GAME_URL_UPPER: ${{ secrets.GAME_URL }}
           GAME_URL_MIXED: ${{ secrets.Game_URL }}
@@ -113,6 +113,7 @@ jobs:
           KEYS_URL: ${{ secrets.Keys_URL }}
           MOD_URL: ${{ secrets.MOD_URL }}
           FRAMES_URL: ${{ secrets.FRAMES_URL }}
+          BADGE_URL: ${{ secrets.BADGE_URL }}
         shell: bash
         run: |
           set -euo pipefail
@@ -198,6 +199,24 @@ jobs:
               echo "Warning: FRAMES_URL download failed; fallback to built-in GD overlay."
             fi
             rm -rf "$WORK/frames_parts"
+          fi
+
+          if [[ -n "${BADGE_URL:-}" ]]; then
+            set +e
+            python "$WORK/dl.py" "$BADGE_URL" "$WORK/badge"
+            BADGE_RC=$?
+            set -e
+            if [[ $BADGE_RC -eq 0 ]]; then
+              BADGE_FILE="$(find "$WORK/badge_parts" -type f | head -n 1 || true)"
+              if [[ -n "${BADGE_FILE:-}" ]]; then
+                mkdir -p "$WORK/badge_out"
+                cp -f "$BADGE_FILE" "$WORK/badge_out/gd_credit_badge.png"
+                echo "BADGE_URL ready: $WORK/badge_out/gd_credit_badge.png"
+              fi
+            else
+              echo "Warning: BADGE_URL download failed; fallback to frames/assets badge."
+            fi
+            rm -rf "$WORK/badge_parts"
           fi
 
       - name: Extract archives or prepare game packages
@@ -386,7 +405,7 @@ jobs:
                                   out.append(
                                       f'{ind}{badge_marker}\n'
                                       f'{ind}if UIImage(named: "gd_credit_badge") != nil {{\n'
-                                      f'{ind}    Image("gd_credit_badge").resizable().scaledToFit().frame(maxWidth: 128, maxHeight: 32).padding(.bottom, 6)\n'
+                                      f'{ind}    Image("gd_credit_badge").resizable().scaledToFit().frame(maxWidth: 112, maxHeight: 26).padding(.top, 4).padding(.bottom, 6)\n'
                                       f'{ind}}}\n'
                                   )
                                   injected = True
@@ -399,14 +418,15 @@ jobs:
                               stmt = anchor.group(1)
                               pad = re.findall(r"(?m)^([ \t]*)" + re.escape(stmt.splitlines()[0].lstrip()), updated)
                               ind = pad[0] if pad else "    "
+                              target_view = stmt.split()[0][1:]
                               snippet = (
                                   f"{ind}{badge_marker}\n"
                                   f"{ind}UIImage *gdBadgeImg = [UIImage imageNamed:@\"gd_credit_badge\"];\n"
                                   f"{ind}if (gdBadgeImg) {{\n"
                                   f"{ind}    UIImageView *gdBadgeView = [[UIImageView alloc] initWithImage:gdBadgeImg];\n"
                                   f"{ind}    gdBadgeView.contentMode = UIViewContentModeScaleAspectFit;\n"
-                                  f"{ind}    gdBadgeView.frame = CGRectMake(0, 0, 128, 32);\n"
-                                  f"{ind}    [{stmt.split()[0][1:]} addSubview:gdBadgeView];\n"
+                                  f"{ind}    gdBadgeView.frame = CGRectMake(0, 0, 112, 26);\n"
+                                  f"{ind}    [{target_view} addSubview:gdBadgeView];\n"
                                   f"{ind}}}\n"
                                   f"{stmt}"
                               )
@@ -649,16 +669,34 @@ jobs:
                               shutil.copy2(item, target)
 
                   badge_src = next(
-                      (p for p in (Path("assets/gd_credit_badge.png"), work / "frames_extracted/gd_credit_badge.png") if p.exists()),
+                      (
+                          p
+                          for p in (
+                              work / "badge_out/gd_credit_badge.png",
+                              work / "frames_extracted/gd_credit_badge.png",
+                              Path("assets/gd_credit_badge.png"),
+                          )
+                          if p.exists() and p.stat().st_size > 0
+                      ),
                       None,
                   )
                   if not badge_src:
-                      badge_src = next(Path(".").rglob("*gd_credit_badge*.png"), None)
+                      badge_src = next(
+                          (
+                              p
+                              for p in list((work / "frames_extracted").rglob("*badge*.png"))
+                              + list((work / "frames_extracted").rglob("*credit*.png"))
+                              + list(Path(".").rglob("*gd_credit_badge*.png"))
+                              if p.exists() and p.stat().st_size > 0
+                          ),
+                          None,
+                      )
                   if badge_src and badge_src.exists():
                       try:
                           badge_im = _trim_outer_white_rim(Image.open(badge_src).convert("RGBA"))
                           for fname in ("gd_credit_badge.png", "gd_credit_badge@2x.png", "gd_credit_badge@3x.png"):
                               _save_png_clean(badge_im, app_dir / fname)
+                          print(f"Injected badge from {badge_src}")
                       except Exception as e:
                           print(f"Badge skip: {e}")
 
@@ -696,8 +734,7 @@ jobs:
                   if plist_path.exists():
                       plist_data.pop("CFBundleIconName", None)
                       plist_data["CFBundleIcons"] = {"CFBundlePrimaryIcon": {"CFBundleIconFiles": sorted({n for n in written if "ipad" not in n.lower() and "1024" not in n.lower()}) or ["AppIcon60x60@2x"]}}
-                      with plist_path.open("wb") as fp:
-                          plistlib.dump(plist_data, fp)
+                      plistlib.dump(plist_data, plist_path.open("wb"))
               repacked = work / "NxNative_repacked.ipa"
               with zipfile.ZipFile(repacked, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                   for item in sorted(tmp_path.rglob("*")):
@@ -707,7 +744,7 @@ jobs:
           EOF
 
           python "$WORK/inject.py" "$WORK" "$OUTPUT" "${MOD_TITLE_ID:-0100AD80208A8000}" "${PERF_PRESET:-}" "${GAME_NAME:-}"
-          rm -rf "$WORK/mod_extracted" "$WORK/saved_covers" "$WORK/frames_extracted"
+          rm -rf "$WORK/mod_extracted" "$WORK/saved_covers" "$WORK/frames_extracted" "$WORK/badge_out"
           ls -lh "$OUTPUT"
 
       - name: Prepare IPA artifact and file name
