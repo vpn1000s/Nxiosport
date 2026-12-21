@@ -382,17 +382,46 @@ jobs:
               if changed:
                   path.write_text("".join(out))
 
-          badge_hook_swift = '/* gd_credit_badge hook */ if let badgeImg = UIImage(named: "gd_credit_badge") { let v = UIImageView(image: badgeImg); v.contentMode = .scaleAspectFit; v.tag = 99421; view.addSubview(v) }\n'
-          badge_hook_m = '/* gd_credit_badge hook */ UIImage *badgeImg = [UIImage imageNamed:@"gd_credit_badge"]; if (badgeImg) { UIImageView *v = [[UIImageView alloc] initWithImage:badgeImg]; v.contentMode = UIViewContentModeScaleAspectFit; v.tag = 99421; [self.view addSubview:v]; }\n'
+          badge_hook_swift = (
+              '/* gd_credit_badge under play safe */ '
+              'if let badgeImg = UIImage(named: "gd_credit_badge"), view.viewWithTag(99421) == nil { '
+              'var playBtn: UIButton? = nil; '
+              'func findPlay(_ sub: UIView) { '
+              'for child in sub.subviews { '
+              'if let b = child as? UIButton, (b.currentTitle?.localizedCaseInsensitiveContains("play") == true || (b.bounds.width > 120 && b.bounds.height >= 36)) { playBtn = b; return } '
+              'findPlay(child) } }; '
+              'findPlay(view); '
+              'if let anchor = playBtn { '
+              'let v = UIImageView(image: badgeImg); '
+              'let maxW = min(max(anchor.bounds.width * 0.75, 96.0), 160.0); '
+              'let ratio = badgeImg.size.height / max(1.0, badgeImg.size.width); '
+              'let bw = maxW; '
+              'let bh = min(bw * ratio, 38.0); '
+              'let cx = anchor.center.x - (bw / 2.0); '
+              'let ty = anchor.frame.maxY + 12.0; '
+              'v.frame = CGRect(x: max(12.0, cx), y: min(ty, view.bounds.height - bh - 16.0), width: bw, height: bh); '
+              'v.contentMode = .scaleAspectFit; v.alpha = 0.95; v.tag = 99421; '
+              'v.isUserInteractionEnabled = false; '
+              'v.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleBottomMargin]; '
+              'view.addSubview(v) } }\n'
+          )
+          skip_tokens = ("metal", "renderer", "game", "emulation", "nvn_mtl", "dmgamepad", "appdelegate", "scenedelegate")
+          launcher_tokens = ("launcher", "menu", "home", "title", "picker", "library")
+
           for path in ios_root.rglob("*"):
-              if path.suffix.lower() not in (".swift", ".m") or path.name in ("nvn_mtl.m", "DmGamepad.m"):
+              if path.suffix.lower() not in (".swift", ".m"):
                   continue
+              low = path.name.lower()
               text = path.read_text(errors="replace")
               updated = re.sub(r"\s*(PORT\s+)?BY\s+GAMEDONG", "", text, flags=re.IGNORECASE)
-              if path.suffix.lower() == ".swift" and "viewDidAppear" in updated and "gd_credit_badge hook" not in updated:
-                  updated = re.sub(r"(override\s+func\s+viewDidAppear\([^\)]*\)[^{]*\{)", r"\1\n" + badge_hook_swift, updated, count=1)
-              elif path.suffix.lower() == ".m" and "viewDidAppear:" in updated and "gd_credit_badge hook" not in updated:
-                  updated = re.sub(r"(-\s*\(void\)viewDidAppear:\([^\)]*\)[^{]*\{)", r"\1\n" + badge_hook_m, updated, count=1)
+              if not any(k in low for k in skip_tokens) and any(k in low for k in launcher_tokens):
+                  if path.suffix.lower() == ".swift" and "viewDidAppear" in updated and "gd_credit_badge under play safe" not in updated:
+                      updated = re.sub(
+                          r"(override\s+func\s+viewDidAppear\([^\)]*\)[^{]*\{)",
+                          r"\1\n" + badge_hook_swift,
+                          updated,
+                          count=1,
+                      )
               if updated != text:
                   path.write_text(updated)
           EOF
@@ -529,7 +558,6 @@ jobs:
                       bh = int(h * 0.28)
                       bw = max(24, int(badge_rgba.width * (bh / max(1, badge_rgba.height))))
                   b_res = badge_rgba.resize((bw, bh), Image.Resampling.LANCZOS)
-                  composed = Image.alpha_composite(composed, Image.new("RGBA", (w, h), (0, 0, 0, 0)))
                   composed.paste(b_res, (int(w * 0.04), h - bh - int(h * 0.04)), b_res)
               return composed
 
@@ -562,7 +590,6 @@ jobs:
                               target.parent.mkdir(parents=True, exist_ok=True)
                               shutil.copy2(item, target)
 
-                  badge_rgba = None
                   badge_src = next(
                       (
                           p for p in (
@@ -616,7 +643,7 @@ jobs:
                           with Image.open(p) as im:
                               im.load()
                               rgba = im.convert("RGBA")
-                          composed = _compose_icon_with_frame(rgba, frame_pool, rng, style_idx, badge_rgba)
+                          composed = _compose_icon_with_frame(rgba, frame_pool, rng, style_idx, None)
                           if _is_nearly_black(composed):
                               continue
                           if _save_png_clean(composed, p):
@@ -656,10 +683,10 @@ jobs:
                           with Image.open(master_icon) as m_im:
                               m_im.load()
                               base = m_im.convert("RGBA").resize((px, px), Image.Resampling.LANCZOS)
-                          composed = _compose_icon_with_frame(base, frame_pool, rng, style_idx, badge_rgba)
+                          composed = _compose_icon_with_frame(base, frame_pool, rng, style_idx, None)
                       else:
                           base = Image.new("RGBA", (px, px), (7, 8, 12, 255))
-                          composed = _compose_icon_with_frame(base, frame_pool, rng, style_idx, badge_rgba)
+                          composed = _compose_icon_with_frame(base, frame_pool, rng, style_idx, None)
                       out_icon.unlink(missing_ok=True)
                       if _save_png_clean(composed, out_icon):
                           written.append(out_icon.stem)
