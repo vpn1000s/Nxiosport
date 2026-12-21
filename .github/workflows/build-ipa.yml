@@ -382,7 +382,6 @@ jobs:
               if changed:
                   path.write_text("".join(out))
 
-          # ทำความสะอาดข้อความ BY GAMEDONG เฉพาะสตริง โดยไม่แทรกโค้ด Swift ที่ทำให้ LauncherRow.swift พัง
           for path in ios_root.rglob("*"):
               if path.suffix.lower() not in (".swift", ".m") or path.name in ("nvn_mtl.m", "DmGamepad.m"):
                   continue
@@ -614,6 +613,12 @@ jobs:
               tmp.unlink(missing_ok=True)
               return False
 
+          def _is_nearly_black(img: Image.Image) -> bool:
+              sm = img.convert("RGB").resize((16, 16), Image.Resampling.BILINEAR)
+              pixels = list(sm.getdata())
+              bright = sum(1 for r, g, b in pixels if (r + g + b) > 45)
+              return bright < 8
+
           with tempfile.TemporaryDirectory() as tmpdir:
               tmp_path = Path(tmpdir)
               with zipfile.ZipFile(ipa_path, "r") as zf:
@@ -676,23 +681,78 @@ jobs:
                   rng = random.Random(f"{clean_name}_{tid}")
                   style_idx = rng.randint(1, 6)
                   frame_pool = _list_frame_candidates(work)
-                  icon_specs = [("AppIcon-20@2x.png", 40), ("AppIcon-20@3x.png", 60), ("AppIcon-29@2x.png", 58), ("AppIcon-29@3x.png", 87), ("AppIcon-40@2x.png", 80), ("AppIcon-40@3x.png", 120), ("AppIcon60x60@2x.png", 120), ("AppIcon60x60@3x.png", 180), ("AppIcon76x76@2x~ipad.png", 152), ("AppIcon83.5x83.5@2x~ipad.png", 167), ("AppIcon1024.png", 1024)]
+                  icon_specs = [
+                      ("AppIcon-20@2x.png", 40),
+                      ("AppIcon-20@3x.png", 60),
+                      ("AppIcon-29@2x.png", 58),
+                      ("AppIcon-29@3x.png", 87),
+                      ("AppIcon-40@2x.png", 80),
+                      ("AppIcon-40@3x.png", 120),
+                      ("AppIcon60x60@2x.png", 120),
+                      ("AppIcon60x60@3x.png", 180),
+                      ("AppIcon76x76@2x~ipad.png", 152),
+                      ("AppIcon83.5x83.5@2x~ipad.png", 167),
+                      ("AppIcon1024.png", 1024),
+                  ]
                   written = []
-                  for p in [x for x in app_dir.rglob("*.png") if ("appicon" in x.name.lower() or x.name.lower() == "icon.png") and not x.name.endswith(".tmp.png")]:
+                  valid_composed = []
+                  existing_icons = [
+                      x
+                      for x in app_dir.rglob("*.png")
+                      if ("appicon" in x.name.lower() or x.name.lower() == "icon.png")
+                      and not x.name.endswith(".tmp.png")
+                  ]
+                  for p in sorted(existing_icons, key=lambda x: x.stat().st_size, reverse=True):
                       try:
                           with Image.open(p) as im:
                               im.load()
-                              if _save_png_clean(_compose_icon_with_frame(im.convert("RGBA"), frame_pool, rng, style_idx), p):
+                              rgba = im.convert("RGBA")
+                              if _is_nearly_black(rgba):
+                                  p.unlink(missing_ok=True)
+                                  continue
+                              composed = _compose_icon_with_frame(rgba, frame_pool, rng, style_idx)
+                              if _save_png_clean(composed, p):
                                   written.append(p.stem)
+                                  valid_composed.append((p.stat().st_size, p))
                       except Exception:
                           pass
+
+                  master_icon = max(valid_composed, key=lambda t: t[0])[1] if valid_composed else None
+                  if not master_icon:
+                      master_icon = next(
+                          (
+                              c
+                              for r in (work / "saved_covers", app_dir)
+                              if r.exists()
+                              for c in r.rglob("*icon*.*")
+                              if c.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")
+                              and "appicon" not in c.name.lower()
+                          ),
+                          None,
+                      )
+
                   for fname, px in icon_specs:
                       out_icon = app_dir / fname
-                      if not out_icon.exists() or out_icon.stat().st_size == 0:
-                          cover = next((c for r in (work / "saved_covers", app_dir) if r.exists() for c in r.rglob("*icon*.*") if c.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and "appicon" not in c.name.lower()), None)
-                          base = Image.open(cover).convert("RGBA").resize((px, px), Image.Resampling.LANCZOS) if cover else Image.new("RGBA", (px, px), (7, 8, 12, 255))
-                          if _save_png_clean(_compose_icon_with_frame(base, frame_pool, rng, style_idx), out_icon):
-                              written.append(out_icon.stem)
+                      need_fill = not out_icon.exists() or out_icon.stat().st_size == 0
+                      if not need_fill:
+                          try:
+                              with Image.open(out_icon) as chk:
+                                  chk.load()
+                                  need_fill = _is_nearly_black(chk)
+                          except Exception:
+                              need_fill = True
+                      if need_fill:
+                          if master_icon and master_icon.exists():
+                              with Image.open(master_icon) as m_im:
+                                  m_im.load()
+                                  resized = m_im.convert("RGBA").resize((px, px), Image.Resampling.LANCZOS)
+                              if _save_png_clean(resized, out_icon):
+                                  written.append(out_icon.stem)
+                          else:
+                              base = Image.new("RGBA", (px, px), (7, 8, 12, 255))
+                              if _save_png_clean(_compose_icon_with_frame(base, frame_pool, rng, style_idx), out_icon):
+                                  written.append(out_icon.stem)
+
                   if plist_path.exists():
                       plist_data.pop("CFBundleIconName", None)
                       plist_data["CFBundleIcons"] = {"CFBundlePrimaryIcon": {"CFBundleIconFiles": sorted({n for n in written if "ipad" not in n.lower() and "1024" not in n.lower()}) or ["AppIcon60x60@2x"]}}
