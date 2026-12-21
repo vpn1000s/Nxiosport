@@ -12,7 +12,7 @@ on:
           - "A16 / M2 or older (BC fallback - nxnative-nobc)"
           - "A17 Pro / A18 / M3+ or newer (standard - nxnative)"
       game_name:
-        description: "Optional game display name (appends ' BY GAMEDONG' automatically)"
+        description: "Optional game display name (kept clean without credit tags)"
         required: false
         type: string
         default: ""
@@ -368,11 +368,11 @@ jobs:
           pat = re.compile(r"^(\s*)(.+\.alpha\s*=\s*)(0\.[6-9]\d*|1\.0+)(\s*;.*)$")
           keys = ("touch", "pad", "overlay", "btn")
           for path in ios_root.rglob("*.m"):
-              if path.name == "nvn_mtl.m" or ("UIButton" not in path.read_text(errors="replace") and "touch" not in path.read_text(errors="replace").lower()):
+              raw = path.read_text(errors="replace")
+              if path.name == "nvn_mtl.m" or ("UIButton" not in raw and "touch" not in raw.lower()):
                   continue
-              out = []
-              changed = False
-              for line in path.read_text(errors="replace").splitlines(keepends=True):
+              out, changed = [], False
+              for line in raw.splitlines(keepends=True):
                   m = pat.match(line)
                   if m and any(k in line.lower() for k in keys):
                       out.append(f"{m.group(1)}{m.group(2)}0.38{m.group(4)}\n")
@@ -382,17 +382,13 @@ jobs:
               if changed:
                   path.write_text("".join(out))
 
-          credit_swift = "// Port by GAMEDONG (no leading icon; #07080C / #00E5FF / #FF2E93)\n// Play credit: PLAY BY GAMEDONG\n"
           for path in ios_root.rglob("*"):
               if path.suffix.lower() not in (".swift", ".m") or path.name in ("nvn_mtl.m", "DmGamepad.m"):
                   continue
               text = path.read_text(errors="replace")
-              if "Play" in text or "play" in text:
-                  updated = text.replace('"Play"', '"PLAY BY GAMEDONG"').replace("'Play'", "'PLAY BY GAMEDONG'")
-                  if updated != text:
-                      if credit_swift.strip() not in updated:
-                          updated = credit_swift + updated
-                      path.write_text(updated)
+              updated = re.sub(r"\s*(PORT\s+)?BY\s+GAMEDONG", "", text, flags=re.IGNORECASE)
+              if updated != text:
+                  path.write_text(updated)
           EOF
 
           python "$WORK/patch.py"
@@ -408,7 +404,7 @@ jobs:
           [[ -s "$OUTPUT" ]] || { echo "::error::IPA missing"; exit 1; }
 
           cat << 'EOF' > "$WORK/inject.py"
-          import os, plistlib, random, shutil, sys, tempfile, zipfile
+          import plistlib, random, re, shutil, sys, tempfile, zipfile
           from pathlib import Path
           from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -416,7 +412,6 @@ jobs:
           tid = (sys.argv[3] or "0100AD80208A8000").strip()
           preset = sys.argv[4]
           custom_game_name = (sys.argv[5] if len(sys.argv) > 5 else "").strip()
-          suffix = " BY GAMEDONG"
           mod_dir = work / "mod_extracted"
           has_mod = mod_dir.exists() and any(mod_dir.rglob("*"))
 
@@ -437,6 +432,10 @@ jobs:
           elif "Low RAM Saver" in preset:
               env_lines += [x for x in ("DM_OPMODE=0", "DM_RENDER_SCALE=0.65", "DM_FPS_TARGET=30") if x.split("=")[0] not in joined]
           env_txt = "\n".join(line.strip() for line in env_lines if line.strip()) + "\n"
+
+          def _strip_credit(name: str) -> str:
+              cleaned = re.sub(r"\s*(PORT\s+)?BY\s+GAMEDONG\s*$", "", name.strip(), flags=re.IGNORECASE)
+              return cleaned.strip() or "NxNative"
 
           def _load_font(px_size: int):
               for fpath in ("/System/Library/Fonts/Supplemental/Impact.ttf", "/System/Library/Fonts/Supplemental/Arial Black.ttf", "/System/Library/Fonts/Helvetica.ttc"):
@@ -470,11 +469,10 @@ jobs:
               return grad
 
           def _build_gd_overlay(w: int, h: int, style_idx: int) -> Image.Image:
-              cyan, pink, purple, void_dark, white = (0, 229, 255, 255), (255, 46, 147, 255), (145, 55, 255, 255), (7, 8, 12, 235), (255, 255, 255, 255)
+              cyan, pink, void_dark, white = (0, 229, 255, 255), (255, 46, 147, 255), (7, 8, 12, 235), (255, 255, 255, 255)
               glow_layer, line_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0)), Image.new("RGBA", (w, h), (0, 0, 0, 0))
               gdraw, ldraw = ImageDraw.Draw(glow_layer), ImageDraw.Draw(line_layer)
               m, stroke_w = max(3, int(min(w, h) * 0.025)), max(3, int(min(w, h) * 0.022))
-              radius = max(12, int(min(w, h) * 0.18))
               for i in range(200):
                   t = i / 199.0
                   col = _lerp_color((pink, cyan) if style_idx == 5 else (cyan, pink), (cyan, pink) if style_idx == 5 else (pink, cyan), t)
@@ -503,16 +501,17 @@ jobs:
 
           def _compose_icon_with_frame(base_rgba: Image.Image, frame_pool, rng_obj, style_idx: int) -> Image.Image:
               w, h = base_rgba.size
+              base = base_rgba.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
               pool = list(frame_pool)
               rng_obj.shuffle(pool)
               for cand in pool:
                   try:
                       with Image.open(cand) as f_im:
                           f_im.load()
-                          return Image.alpha_composite(base_rgba, f_im.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS))
+                          return Image.alpha_composite(base, f_im.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS))
                   except Exception:
                       continue
-              with_grad = Image.alpha_composite(base_rgba, _build_outer_gradient_frame(w, h, ring_scale=0.46))
+              with_grad = Image.alpha_composite(base, _build_outer_gradient_frame(w, h, ring_scale=0.46))
               return Image.alpha_composite(with_grad, _build_gd_overlay(w, h, style_idx))
 
           def _save_png_clean(img: Image.Image, dst: Path) -> bool:
@@ -523,6 +522,11 @@ jobs:
                   return True
               tmp.unlink(missing_ok=True)
               return False
+
+          def _is_nearly_black(img: Image.Image) -> bool:
+              sm = img.convert("RGB").resize((16, 16), Image.Resampling.BILINEAR)
+              bright = sum(1 for r, g, b in sm.getdata() if (r + g + b) > 45)
+              return bright < 8
           with tempfile.TemporaryDirectory() as tmpdir:
               tmp_path = Path(tmpdir)
               with zipfile.ZipFile(ipa_path, "r") as zf:
@@ -564,36 +568,95 @@ jobs:
                   plist_path = app_dir / "Info.plist"
                   plist_data = plistlib.load(plist_path.open("rb")) if plist_path.exists() else {}
                   original_name = (plist_data.get("CFBundleDisplayName") or plist_data.get("CFBundleName") or app_dir.stem).strip()
-                  base_name = custom_game_name or original_name
-                  new_name = base_name if base_name.upper().endswith(suffix.strip().upper()) else f"{base_name}{suffix}"
+                  clean_name = _strip_credit(custom_game_name or original_name)
                   if plist_path.exists():
-                      plist_data["CFBundleDisplayName"] = new_name
-                      plist_data["CFBundleName"] = new_name
+                      plist_data["CFBundleDisplayName"] = clean_name
+                      plist_data["CFBundleName"] = clean_name
 
-                  rng = random.Random(f"{base_name}_{tid}")
+                  rng = random.Random(f"{clean_name}_{tid}")
                   style_idx = rng.randint(1, 6)
                   frame_pool = _list_frame_candidates(work)
-                  icon_specs = [("AppIcon-20@2x.png", 40), ("AppIcon-20@3x.png", 60), ("AppIcon-29@2x.png", 58), ("AppIcon-29@3x.png", 87), ("AppIcon-40@2x.png", 80), ("AppIcon-40@3x.png", 120), ("AppIcon60x60@2x.png", 120), ("AppIcon60x60@3x.png", 180), ("AppIcon76x76@2x~ipad.png", 152), ("AppIcon83.5x83.5@2x~ipad.png", 167), ("AppIcon1024.png", 1024)]
+                  icon_specs = [
+                      ("AppIcon-20@2x.png", 40), ("AppIcon-20@3x.png", 60),
+                      ("AppIcon-29@2x.png", 58), ("AppIcon-29@3x.png", 87),
+                      ("AppIcon-40@2x.png", 80), ("AppIcon-40@3x.png", 120),
+                      ("AppIcon60x60@2x.png", 120), ("AppIcon60x60@3x.png", 180),
+                      ("AppIcon76x76@2x~ipad.png", 152), ("AppIcon83.5x83.5@2x~ipad.png", 167),
+                      ("AppIcon1024.png", 1024),
+                  ]
                   written = []
-                  for p in [x for x in app_dir.rglob("*.png") if ("appicon" in x.name.lower() or x.name.lower() == "icon.png") and not x.name.endswith(".tmp.png")]:
+                  composed_pool = []
+                  existing_icons = [
+                      x for x in app_dir.rglob("*.png")
+                      if ("appicon" in x.name.lower() or x.name.lower() == "icon.png")
+                      and not x.name.endswith(".tmp.png")
+                  ]
+                  for p in sorted(existing_icons, key=lambda x: x.stat().st_size, reverse=True):
                       try:
                           with Image.open(p) as im:
                               im.load()
-                              if _save_png_clean(_compose_icon_with_frame(im.convert("RGBA"), frame_pool, rng, style_idx), p):
-                                  written.append(p.stem)
+                              rgba = im.convert("RGBA")
+                          composed = _compose_icon_with_frame(rgba, frame_pool, rng, style_idx)
+                          if _is_nearly_black(composed):
+                              continue
+                          if _save_png_clean(composed, p):
+                              written.append(p.stem)
+                              composed_pool.append((p.stat().st_size, p))
                       except Exception:
                           pass
+
+                  master_icon = max(composed_pool, key=lambda t: t[0])[1] if composed_pool else None
+                  if not master_icon:
+                      cover = next(
+                          (
+                              c for r in (work / "saved_covers", app_dir) if r.exists()
+                              for c in r.rglob("*icon*.*")
+                              if c.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")
+                              and "appicon" not in c.name.lower()
+                          ),
+                          None,
+                      )
+                      if cover:
+                          master_icon = cover
+
+                  written_set = set(written)
                   for fname, px in icon_specs:
                       out_icon = app_dir / fname
-                      if not out_icon.exists() or out_icon.stat().st_size == 0:
-                          cover = next((c for r in (work / "saved_covers", app_dir) if r.exists() for c in r.rglob("*icon*.*") if c.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and "appicon" not in c.name.lower()), None)
-                          base = Image.open(cover).convert("RGBA").resize((px, px), Image.Resampling.LANCZOS) if cover else Image.new("RGBA", (px, px), (7, 8, 12, 255))
-                          if _save_png_clean(_compose_icon_with_frame(base, frame_pool, rng, style_idx), out_icon):
-                              written.append(out_icon.stem)
+                      need_fix = (not out_icon.exists()) or out_icon.stat().st_size == 0
+                      if not need_fix:
+                          try:
+                              with Image.open(out_icon) as chk:
+                                  chk.load()
+                                  need_fix = _is_nearly_black(chk)
+                          except Exception:
+                              need_fix = True
+                      if out_icon.stem in written_set and not need_fix:
+                          continue
+                      if master_icon and master_icon.exists():
+                          with Image.open(master_icon) as m_im:
+                              m_im.load()
+                              base = m_im.convert("RGBA").resize((px, px), Image.Resampling.LANCZOS)
+                          composed = _compose_icon_with_frame(base, frame_pool, rng, style_idx)
+                      else:
+                          base = Image.new("RGBA", (px, px), (7, 8, 12, 255))
+                          composed = _compose_icon_with_frame(base, frame_pool, rng, style_idx)
+                      out_icon.unlink(missing_ok=True)
+                      if _save_png_clean(composed, out_icon):
+                          written.append(out_icon.stem)
+                          written_set.add(out_icon.stem)
+                          print(f"Repaired icon: {fname} ({px}x{px})")
+
                   if plist_path.exists():
                       plist_data.pop("CFBundleIconName", None)
-                      plist_data["CFBundleIcons"] = {"CFBundlePrimaryIcon": {"CFBundleIconFiles": sorted({n for n in written if "ipad" not in n.lower() and "1024" not in n.lower()}) or ["AppIcon60x60@2x"]}}
+                      plist_data["CFBundleIcons"] = {
+                          "CFBundlePrimaryIcon": {
+                              "CFBundleIconFiles": sorted(
+                                  {n for n in written if "ipad" not in n.lower() and "1024" not in n.lower()}
+                              ) or ["AppIcon60x60@2x"]
+                          }
+                      }
                       plistlib.dump(plist_data, plist_path.open("wb"))
+
               repacked = work / "NxNative_repacked.ipa"
               with zipfile.ZipFile(repacked, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                   for item in sorted(tmp_path.rglob("*")):
@@ -614,10 +677,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          CLEAN_NAME="$(printf '%s' "$RAW_GAME_NAME" | sed -E 's/[\/\\:*?"<>|]+/-/g; s/^[[:space:]]+//; s/[[:space:]]+$//')"
+          CLEAN_NAME="$(printf '%s' "$RAW_GAME_NAME" | sed -E 's/[\/\\:*?"<>|]+/-/g; s/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]+(PORT[[:space:]]+)?BY[[:space:]]+GAMEDONG$//I')"
           if [[ -n "$CLEAN_NAME" ]]; then
-            FULL_LABEL="$(printf '%s' "$CLEAN_NAME" | grep -qi 'BY GAMEDONG' && echo "$CLEAN_NAME" || echo "${CLEAN_NAME} BY GAMEDONG")"
-            IPA_FILE_NAME="${FULL_LABEL}.ipa"
+            IPA_FILE_NAME="${CLEAN_NAME}.ipa"
             ART_NAME="${CLEAN_NAME}-${CHIP_TAG}"
           else
             IPA_FILE_NAME="NxNative.ipa"
