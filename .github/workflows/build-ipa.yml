@@ -528,7 +528,7 @@ jobs:
                       best = (r, g, b)
               return best
 
-          def _thicken_neon_frame_adaptive(frame_rgba: Image.Image, spread_ratio: float = 0.05) -> Image.Image:
+          def _thicken_neon_frame_adaptive(frame_rgba: Image.Image, spread_ratio: float = 0.08) -> Image.Image:
               im = _trim_outer_white_rim(frame_rgba)
               w, h = im.size
               _, _, _, a = im.split()
@@ -624,9 +624,7 @@ jobs:
               merged.putalpha(mask)
               return merged
 
-          _logged_frame = False
           def _compose_icon_with_frame(base_rgba: Image.Image, frame_pool, rng_obj, style_idx: int) -> Image.Image:
-              global _logged_frame
               w, h = base_rgba.size
               pool = list(frame_pool)
               rng_obj.shuffle(pool)
@@ -634,20 +632,21 @@ jobs:
                   try:
                       with Image.open(cand) as f_im:
                           f_im.load()
-                          thick_frame = _thicken_neon_frame_adaptive(f_im.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS))
-                          if not _logged_frame:
-                              print(f"Frame used: {cand.name}")
-                              _logged_frame = True
-                          return _fit_cover_inside_frame(base_rgba, thick_frame)
+                          frame_rgba = f_im.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
+                          alpha_extrema = frame_rgba.getchannel("A").getextrema()
+                          if alpha_extrema == (255, 255):
+                              print(f"Frame warn ({cand.name}): opaque image, using border overlay")
+                              thick_frame = _build_gd_overlay(w, h, style_idx)
+                          else:
+                              thick_frame = _thicken_neon_frame_adaptive(frame_rgba, spread_ratio=0.08)
+                          print(f"Frame used: {cand.name} ({w}x{h})")
+                          return _fit_cover_inside_frame(base_rgba, thick_frame, inset_ratio=0.11)
                   except Exception as e:
-                      if not _logged_frame:
-                          print(f"Frame skip ({cand.name}): {e}")
+                      print(f"Frame skip ({cand.name}): {e}")
                       continue
-              if not _logged_frame:
-                  print("Frame fallback: GD")
-                  _logged_frame = True
+              print(f"Frame fallback: GD ({w}x{h})")
               with_grad = Image.alpha_composite(base_rgba, _build_outer_gradient_frame(w, h, ring_scale=0.46))
-              return _fit_cover_inside_frame(with_grad, _build_gd_overlay(w, h, style_idx))
+              return _fit_cover_inside_frame(with_grad, _build_gd_overlay(w, h, style_idx), inset_ratio=0.11)
           def _save_png_clean(img: Image.Image, dst: Path) -> bool:
               tmp = dst.with_suffix(".tmp.png")
               img.convert("RGBA").save(tmp, format="PNG", compress_level=6)
