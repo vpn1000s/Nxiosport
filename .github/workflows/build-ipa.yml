@@ -187,11 +187,45 @@ jobs:
               FRAME_ARCHIVE="$(find "$WORK/frames_parts" -type f | head -n 1 || true)"
               if [[ -n "${FRAME_ARCHIVE:-}" ]]; then
                 mkdir -p "$WORK/frames_extracted"
-                if [[ "$FRAME_ARCHIVE" =~ \.(png\vert{}webp\vert{}PNG\vert{}WEBP)$ ]]; then
-                  cp -f "$FRAME_ARCHIVE" "$WORK/frames_extracted/frame_001.${FRAME_ARCHIVE##*.}"
-                else
-                  unar -o "$WORK/frames_extracted" "$FRAME_ARCHIVE" || true
-                fi
+                python - "$FRAME_ARCHIVE" "$WORK/frames_extracted" << 'PYEOF'
+          import shutil, subprocess, sys
+          from pathlib import Path
+          from PIL import Image
+
+          src = Path(sys.argv[1])
+          dst_dir = Path(sys.argv[2])
+          sig = src.open("rb").read(16)
+
+          is_archive = (
+              sig.startswith(b"PK\x03\x04")
+              or sig.startswith(b"Rar!\x1a\x07")
+              or sig.startswith(b"7z\xbc\xaf\x27\x1c")
+              or src.suffix.lower() in (".zip", ".rar", ".7z", ".cbz", ".cbr")
+          )
+
+          if not is_archive:
+              try:
+                  with Image.open(src) as im:
+                      im.load()
+                      ext = (im.format or "PNG").lower()
+                      out_ext = "webp" if ext == "webp" else ("jpg" if ext in ("jpeg", "jpg") else "png")
+                      out_file = dst_dir / f"frame_001.{out_ext}"
+                      im.convert("RGBA").save(out_file, format="PNG" if out_ext == "png" else im.format)
+                      print(f"Saved frame image directly: {out_file.name}")
+                      sys.exit(0)
+              except Exception as e:
+                  print(f"Frame direct image check failed ({src.name}): {e}")
+
+          subprocess.run(["unar", "-o", str(dst_dir), str(src)], check=False)
+          for f in list(dst_dir.rglob("*")):
+              if f.is_file() and f.suffix.lower() not in (".png", ".webp", ".jpg", ".jpeg"):
+                  try:
+                      with Image.open(f) as im:
+                          im.load()
+                          im.convert("RGBA").save(f.with_suffix(".png"), format="PNG")
+                  except Exception:
+                      pass
+          PYEOF
                 find "$WORK/frames_extracted" -name "._*" -o -path "*/__MACOSX/*" -delete 2>/dev/null || true
                 echo "Frames ready: $(find "$WORK/frames_extracted" -type f | wc -l) file(s)."
               fi
