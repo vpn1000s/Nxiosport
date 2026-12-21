@@ -187,7 +187,7 @@ jobs:
               FRAME_ARCHIVE="$(find "$WORK/frames_parts" -type f | head -n 1 || true)"
               if [[ -n "${FRAME_ARCHIVE:-}" ]]; then
                 mkdir -p "$WORK/frames_extracted"
-                if [[ "$FRAME_ARCHIVE" =~ \.(png|webp|PNG|WEBP)$ ]]; then
+                if [[ "$FRAME_ARCHIVE" =~ \.(png\vert{}webp\vert{}PNG\vert{}WEBP)$ ]]; then
                   cp -f "$FRAME_ARCHIVE" "$WORK/frames_extracted/frame_001.${FRAME_ARCHIVE##*.}"
                 else
                   unar -o "$WORK/frames_extracted" "$FRAME_ARCHIVE" || true
@@ -494,7 +494,7 @@ jobs:
                       best = (r, g, b)
               return best
 
-          def _thicken_neon_frame_adaptive(frame_rgba: Image.Image, spread_ratio: float = 0.03) -> Image.Image:
+          def _thicken_neon_frame_adaptive(frame_rgba: Image.Image, spread_ratio: float = 0.05) -> Image.Image:
               im = _trim_outer_white_rim(frame_rgba)
               w, h = im.size
               _, _, _, a = im.split()
@@ -525,7 +525,7 @@ jobs:
                           cr = int(0 * (1 - t) + 255 * t)
                           cg = int(229 * (1 - t) + 46 * t)
                           cb = int(255 * (1 - t) + 147 * t)
-                      g_px[x, y] = (cr, cg, cb, int(tv * 0.78))
+                      g_px[x, y] = (cr, cg, cb, int(tv * 0.85))
               return Image.alpha_composite(glow, im)
 
           def _build_outer_gradient_frame(w: int, h: int, ring_scale: float = 0.46) -> Image.Image:
@@ -574,10 +574,10 @@ jobs:
               found = []
               for d in (work_dir / "frames_extracted", work_dir / "frames", Path("assets/frames")):
                   if d.exists():
-                      found.extend(p for p in d.rglob("*") if p.is_file() and p.suffix.lower() in (".png", ".webp") and not p.name.startswith("._") and "__MACOSX" not in p.parts)
+                      found.extend(p for p in d.rglob("*") if p.is_file() and p.suffix.lower() in (".png", ".webp", ".jpg", ".jpeg") and not p.name.startswith("._") and "__MACOSX" not in p.parts)
               return sorted(set(found))
 
-          def _fit_cover_inside_frame(base_rgba: Image.Image, frame_rgba: Image.Image, inset_ratio: float = 0.07) -> Image.Image:
+          def _fit_cover_inside_frame(base_rgba: Image.Image, frame_rgba: Image.Image, inset_ratio: float = 0.11) -> Image.Image:
               w, h = frame_rgba.size
               pad = int(min(w, h) * inset_ratio)
               inner_w, inner_h = max(1, w - pad * 2), max(1, h - pad * 2)
@@ -590,7 +590,9 @@ jobs:
               merged.putalpha(mask)
               return merged
 
+          _logged_frame = False
           def _compose_icon_with_frame(base_rgba: Image.Image, frame_pool, rng_obj, style_idx: int) -> Image.Image:
+              global _logged_frame
               w, h = base_rgba.size
               pool = list(frame_pool)
               rng_obj.shuffle(pool)
@@ -599,9 +601,17 @@ jobs:
                       with Image.open(cand) as f_im:
                           f_im.load()
                           thick_frame = _thicken_neon_frame_adaptive(f_im.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS))
+                          if not _logged_frame:
+                              print(f"Frame used: {cand.name}")
+                              _logged_frame = True
                           return _fit_cover_inside_frame(base_rgba, thick_frame)
-                  except Exception:
+                  except Exception as e:
+                      if not _logged_frame:
+                          print(f"Frame skip ({cand.name}): {e}")
                       continue
+              if not _logged_frame:
+                  print("Frame fallback: GD")
+                  _logged_frame = True
               with_grad = Image.alpha_composite(base_rgba, _build_outer_gradient_frame(w, h, ring_scale=0.46))
               return _fit_cover_inside_frame(with_grad, _build_gd_overlay(w, h, style_idx))
           def _save_png_clean(img: Image.Image, dst: Path) -> bool:
@@ -681,6 +691,7 @@ jobs:
                   rng = random.Random(f"{clean_name}_{tid}")
                   style_idx = rng.randint(1, 6)
                   frame_pool = _list_frame_candidates(work)
+                  print(f"Frame pool count: {len(frame_pool)}")
                   icon_specs = [
                       ("AppIcon-20@2x.png", 40),
                       ("AppIcon-20@3x.png", 60),
@@ -731,8 +742,11 @@ jobs:
                           None,
                       )
 
+                  written_set = set(written)
                   for fname, px in icon_specs:
                       out_icon = app_dir / fname
+                      if out_icon.stem in written_set:
+                          continue
                       need_fill = not out_icon.exists() or out_icon.stat().st_size == 0
                       if not need_fill:
                           try:
@@ -748,10 +762,12 @@ jobs:
                                   resized = m_im.convert("RGBA").resize((px, px), Image.Resampling.LANCZOS)
                               if _save_png_clean(resized, out_icon):
                                   written.append(out_icon.stem)
+                                  written_set.add(out_icon.stem)
                           else:
                               base = Image.new("RGBA", (px, px), (7, 8, 12, 255))
                               if _save_png_clean(_compose_icon_with_frame(base, frame_pool, rng, style_idx), out_icon):
                                   written.append(out_icon.stem)
+                                  written_set.add(out_icon.stem)
 
                   if plist_path.exists():
                       plist_data.pop("CFBundleIconName", None)
