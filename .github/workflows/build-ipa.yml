@@ -382,55 +382,17 @@ jobs:
               if changed:
                   path.write_text("".join(out))
 
-          badge_marker = "/* GD_CREDIT_BADGE_INJECTED */"
+          # ทำความสะอาดข้อความ BY GAMEDONG เฉพาะสตริง โดยไม่แทรกโค้ด Swift ที่ทำให้ LauncherRow.swift พัง
           for path in ios_root.rglob("*"):
               if path.suffix.lower() not in (".swift", ".m") or path.name in ("nvn_mtl.m", "DmGamepad.m"):
                   continue
               try:
                   text = path.read_text(errors="replace")
-                  cleaned = (
+                  updated = (
                       text.replace('"PLAY BY GAMEDONG"', '"Play"')
                       .replace("'PLAY BY GAMEDONG'", "'Play'")
                       .replace(" BY GAMEDONG", "")
                   )
-                  updated = cleaned
-                  if "gd_credit_badge" not in updated and badge_marker not in updated:
-                      if path.suffix.lower() == ".swift" and "Image(" in updated:
-                          lines = updated.splitlines(keepends=True)
-                          out, injected = [], False
-                          for line in lines:
-                              st = line.lstrip()
-                              if not injected and ("Image(" in st or "cover" in st.lower() or "icon" in st.lower()) and "Spacer" not in st:
-                                  ind = line[: len(line) - len(st)]
-                                  out.append(
-                                      f'{ind}{badge_marker}\n'
-                                      f'{ind}if UIImage(named: "gd_credit_badge") != nil {{\n'
-                                      f'{ind}    Image("gd_credit_badge").resizable().scaledToFit().frame(maxWidth: 112, maxHeight: 26).padding(.top, 4).padding(.bottom, 6)\n'
-                                      f'{ind}}}\n'
-                                  )
-                                  injected = True
-                              out.append(line)
-                          if injected:
-                              updated = "".join(out)
-                      elif path.suffix.lower() == ".m":
-                          anchor = re.search(r"(\[\w+\s+addSubview:\s*\w*(?:icon|cover)\w*\];)", updated, re.IGNORECASE)
-                          if anchor:
-                              stmt = anchor.group(1)
-                              pad = re.findall(r"(?m)^([ \t]*)" + re.escape(stmt.splitlines()[0].lstrip()), updated)
-                              ind = pad[0] if pad else "    "
-                              target_view = stmt.split()[0][1:]
-                              snippet = (
-                                  f"{ind}{badge_marker}\n"
-                                  f"{ind}UIImage *gdBadgeImg = [UIImage imageNamed:@\"gd_credit_badge\"];\n"
-                                  f"{ind}if (gdBadgeImg) {{\n"
-                                  f"{ind}    UIImageView *gdBadgeView = [[UIImageView alloc] initWithImage:gdBadgeImg];\n"
-                                  f"{ind}    gdBadgeView.contentMode = UIViewContentModeScaleAspectFit;\n"
-                                  f"{ind}    gdBadgeView.frame = CGRectMake(0, 0, 112, 26);\n"
-                                  f"{ind}    [{target_view} addSubview:gdBadgeView];\n"
-                                  f"{ind}}}\n"
-                                  f"{stmt}"
-                              )
-                              updated = updated.replace(stmt, snippet, 1)
                   if updated != text:
                       path.write_text(updated)
               except Exception as e:
@@ -734,7 +696,8 @@ jobs:
                   if plist_path.exists():
                       plist_data.pop("CFBundleIconName", None)
                       plist_data["CFBundleIcons"] = {"CFBundlePrimaryIcon": {"CFBundleIconFiles": sorted({n for n in written if "ipad" not in n.lower() and "1024" not in n.lower()}) or ["AppIcon60x60@2x"]}}
-                      plistlib.dump(plist_data, plist_path.open("wb"))
+                      with plist_path.open("wb") as fp:
+                          plistlib.dump(plist_data, fp)
               repacked = work / "NxNative_repacked.ipa"
               with zipfile.ZipFile(repacked, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                   for item in sorted(tmp_path.rglob("*")):
