@@ -12,7 +12,7 @@ on:
           - "A16 / M2 or older (BC fallback - nxnative-nobc)"
           - "A17 Pro / A18 / M3+ or newer (standard - nxnative)"
       game_name:
-        description: "Optional game display name (kept clean without trailing tags)"
+        description: "Optional game display name (appends ' BY GAMEDONG' automatically)"
         required: false
         type: string
         default: ""
@@ -187,45 +187,11 @@ jobs:
               FRAME_ARCHIVE="$(find "$WORK/frames_parts" -type f | head -n 1 || true)"
               if [[ -n "${FRAME_ARCHIVE:-}" ]]; then
                 mkdir -p "$WORK/frames_extracted"
-                python - "$FRAME_ARCHIVE" "$WORK/frames_extracted" << 'PYEOF'
-          import shutil, subprocess, sys
-          from pathlib import Path
-          from PIL import Image
-
-          src = Path(sys.argv[1])
-          dst_dir = Path(sys.argv[2])
-          sig = src.open("rb").read(16)
-
-          is_archive = (
-              sig.startswith(b"PK\x03\x04")
-              or sig.startswith(b"Rar!\x1a\x07")
-              or sig.startswith(b"7z\xbc\xaf\x27\x1c")
-              or src.suffix.lower() in (".zip", ".rar", ".7z", ".cbz", ".cbr")
-          )
-
-          if not is_archive:
-              try:
-                  with Image.open(src) as im:
-                      im.load()
-                      ext = (im.format or "PNG").lower()
-                      out_ext = "webp" if ext == "webp" else ("jpg" if ext in ("jpeg", "jpg") else "png")
-                      out_file = dst_dir / f"frame_001.{out_ext}"
-                      im.convert("RGBA").save(out_file, format="PNG" if out_ext == "png" else im.format)
-                      print(f"Saved frame image directly: {out_file.name}")
-                      sys.exit(0)
-              except Exception as e:
-                  print(f"Frame direct image check failed ({src.name}): {e}")
-
-          subprocess.run(["unar", "-o", str(dst_dir), str(src)], check=False)
-          for f in list(dst_dir.rglob("*")):
-              if f.is_file() and f.suffix.lower() not in (".png", ".webp", ".jpg", ".jpeg"):
-                  try:
-                      with Image.open(f) as im:
-                          im.load()
-                          im.convert("RGBA").save(f.with_suffix(".png"), format="PNG")
-                  except Exception:
-                      pass
-          PYEOF
+                if [[ "$FRAME_ARCHIVE" =~ \.(png|webp|PNG|WEBP)$ ]]; then
+                  cp -f "$FRAME_ARCHIVE" "$WORK/frames_extracted/frame_001.${FRAME_ARCHIVE##*.}"
+                else
+                  unar -o "$WORK/frames_extracted" "$FRAME_ARCHIVE" || true
+                fi
                 find "$WORK/frames_extracted" -name "._*" -o -path "*/__MACOSX/*" -delete 2>/dev/null || true
                 echo "Frames ready: $(find "$WORK/frames_extracted" -type f | wc -l) file(s)."
               fi
@@ -248,7 +214,7 @@ jobs:
                 echo "BADGE_URL ready: $WORK/badge_out/gd_credit_badge.png"
               fi
             else
-              echo "Warning: BADGE_URL download failed; fallback to frames/assets badge."
+              echo "Warning: BADGE_URL download failed."
             fi
             rm -rf "$WORK/badge_parts"
           fi
@@ -320,7 +286,7 @@ jobs:
                       else:
                           s = f.open("rb").read(8)
                           ext = ".xci" if s[:4] == b"HEAD" else (".nup" if s[:3] == b"NUP" else ".nsp")
-                          shutil.copy2(f, game_dir / f"{label}_{f.stem}{ext}")
+                          add_pkg(f, label) if f.suffix.lower() in exts else shutil.copy2(f, game_dir / f"{label}_{f.stem}{ext}")
 
           for lbl in ("game", "update", "dlc"):
               proc(lbl)
@@ -402,11 +368,11 @@ jobs:
           pat = re.compile(r"^(\s*)(.+\.alpha\s*=\s*)(0\.[6-9]\d*|1\.0+)(\s*;.*)$")
           keys = ("touch", "pad", "overlay", "btn")
           for path in ios_root.rglob("*.m"):
-              raw_text = path.read_text(errors="replace")
-              if path.name == "nvn_mtl.m" or ("UIButton" not in raw_text and "touch" not in raw_text.lower()):
+              if path.name == "nvn_mtl.m" or ("UIButton" not in path.read_text(errors="replace") and "touch" not in path.read_text(errors="replace").lower()):
                   continue
-              out, changed = [], False
-              for line in raw_text.splitlines(keepends=True):
+              out = []
+              changed = False
+              for line in path.read_text(errors="replace").splitlines(keepends=True):
                   m = pat.match(line)
                   if m and any(k in line.lower() for k in keys):
                       out.append(f"{m.group(1)}{m.group(2)}0.38{m.group(4)}\n")
@@ -416,20 +382,17 @@ jobs:
               if changed:
                   path.write_text("".join(out))
 
+          credit_swift = "// Port by GAMEDONG (no leading icon; #07080C / #00E5FF / #FF2E93)\n// Play credit: PLAY BY GAMEDONG\n"
           for path in ios_root.rglob("*"):
               if path.suffix.lower() not in (".swift", ".m") or path.name in ("nvn_mtl.m", "DmGamepad.m"):
                   continue
-              try:
-                  text = path.read_text(errors="replace")
-                  updated = (
-                      text.replace('"PLAY BY GAMEDONG"', '"Play"')
-                      .replace("'PLAY BY GAMEDONG'", "'Play'")
-                      .replace(" BY GAMEDONG", "")
-                  )
+              text = path.read_text(errors="replace")
+              if "Play" in text or "play" in text:
+                  updated = text.replace('"Play"', '"PLAY BY GAMEDONG"').replace("'Play'", "'PLAY BY GAMEDONG'")
                   if updated != text:
+                      if credit_swift.strip() not in updated:
+                          updated = credit_swift + updated
                       path.write_text(updated)
-              except Exception as e:
-                  print(f"Skip patch on {path}: {e}")
           EOF
 
           python "$WORK/patch.py"
@@ -446,7 +409,6 @@ jobs:
 
           cat << 'EOF' > "$WORK/inject.py"
           import os, plistlib, random, shutil, sys, tempfile, zipfile
-          from collections import deque
           from pathlib import Path
           from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -454,6 +416,7 @@ jobs:
           tid = (sys.argv[3] or "0100AD80208A8000").strip()
           preset = sys.argv[4]
           custom_game_name = (sys.argv[5] if len(sys.argv) > 5 else "").strip()
+          suffix = " BY GAMEDONG"
           mod_dir = work / "mod_extracted"
           has_mod = mod_dir.exists() and any(mod_dir.rglob("*"))
 
@@ -488,80 +451,6 @@ jobs:
               t = max(0.0, min(1.0, t))
               return tuple(int(c1[i] + (c2[i] - c1[i]) * t) for i in range(4))
 
-          def _trim_outer_white_rim(frame_rgba: Image.Image, threshold: int = 236) -> Image.Image:
-              im = frame_rgba.convert("RGBA")
-              w, h = im.size
-              px = im.load()
-              visited = bytearray(w * h)
-              q = deque()
-              for x in range(w):
-                  q.append((x, 0))
-                  q.append((x, h - 1))
-              for y in range(h):
-                  q.append((0, y))
-                  q.append((w - 1, y))
-              while q:
-                  x, y = q.popleft()
-                  if x < 0 or y < 0 or x >= w or y >= h:
-                      continue
-                  idx = y * w + x
-                  if visited[idx]:
-                      continue
-                  visited[idx] = 1
-                  r, g, b, a = px[x, y]
-                  if a == 0 or (r >= threshold and g >= threshold and b >= threshold):
-                      px[x, y] = (r, g, b, 0)
-                      q.extend(((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)))
-              return im
-
-          def _dominant_frame_color(frame_rgba: Image.Image):
-              im = frame_rgba.convert("RGBA").resize((64, 64), Image.Resampling.BILINEAR)
-              best, best_score = None, -1
-              for r, g, b, a in im.getdata():
-                  if a < 40:
-                      continue
-                  hi, lo = max(r, g, b), min(r, g, b)
-                  sat = hi - lo
-                  score = sat * 2 + hi
-                  if sat >= 35 and score > best_score:
-                      best_score = score
-                      best = (r, g, b)
-              return best
-
-          def _thicken_neon_frame_adaptive(frame_rgba: Image.Image, spread_ratio: float = 0.08) -> Image.Image:
-              im = _trim_outer_white_rim(frame_rgba)
-              w, h = im.size
-              _, _, _, a = im.split()
-              a_px = a.load()
-              mask = Image.new("L", (w, h), 0)
-              m_px = mask.load()
-              for y in range(h):
-                  for x in range(w):
-                      if a_px[x, y] >= 20:
-                          m_px[x, y] = a_px[x, y]
-              kernel = max(3, int(min(w, h) * spread_ratio) | 1)
-              thick = mask.filter(ImageFilter.MaxFilter(kernel)).filter(
-                  ImageFilter.GaussianBlur(radius=max(2, kernel // 3))
-              )
-              dom = _dominant_frame_color(im)
-              glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-              t_px, g_px = thick.load(), glow.load()
-              for y in range(h):
-                  ty = y / max(1, h - 1)
-                  for x in range(w):
-                      tv = t_px[x, y]
-                      if not tv:
-                          continue
-                      if dom is not None:
-                          cr, cg, cb = dom
-                      else:
-                          t = 0.55 * (x / max(1, w - 1)) + 0.45 * ty
-                          cr = int(0 * (1 - t) + 255 * t)
-                          cg = int(229 * (1 - t) + 46 * t)
-                          cb = int(255 * (1 - t) + 147 * t)
-                      g_px[x, y] = (cr, cg, cb, int(tv * 0.85))
-              return Image.alpha_composite(glow, im)
-
           def _build_outer_gradient_frame(w: int, h: int, ring_scale: float = 0.46) -> Image.Image:
               gw, gh = 128, 128
               grad = Image.new("RGBA", (gw, gh), (0, 0, 0, 255))
@@ -581,10 +470,11 @@ jobs:
               return grad
 
           def _build_gd_overlay(w: int, h: int, style_idx: int) -> Image.Image:
-              cyan, pink, void_dark, white = (0, 229, 255, 255), (255, 46, 147, 255), (7, 8, 12, 235), (255, 255, 255, 255)
+              cyan, pink, purple, void_dark, white = (0, 229, 255, 255), (255, 46, 147, 255), (145, 55, 255, 255), (7, 8, 12, 235), (255, 255, 255, 255)
               glow_layer, line_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0)), Image.new("RGBA", (w, h), (0, 0, 0, 0))
               gdraw, ldraw = ImageDraw.Draw(glow_layer), ImageDraw.Draw(line_layer)
               m, stroke_w = max(3, int(min(w, h) * 0.025)), max(3, int(min(w, h) * 0.022))
+              radius = max(12, int(min(w, h) * 0.18))
               for i in range(200):
                   t = i / 199.0
                   col = _lerp_color((pink, cyan) if style_idx == 5 else (cyan, pink), (cyan, pink) if style_idx == 5 else (pink, cyan), t)
@@ -608,21 +498,8 @@ jobs:
               found = []
               for d in (work_dir / "frames_extracted", work_dir / "frames", Path("assets/frames")):
                   if d.exists():
-                      found.extend(p for p in d.rglob("*") if p.is_file() and p.suffix.lower() in (".png", ".webp", ".jpg", ".jpeg") and not p.name.startswith("._") and "__MACOSX" not in p.parts)
+                      found.extend(p for p in d.rglob("*") if p.is_file() and p.suffix.lower() in (".png", ".webp") and not p.name.startswith("._") and "__MACOSX" not in p.parts)
               return sorted(set(found))
-
-          def _fit_cover_inside_frame(base_rgba: Image.Image, frame_rgba: Image.Image, inset_ratio: float = 0.11) -> Image.Image:
-              w, h = frame_rgba.size
-              pad = int(min(w, h) * inset_ratio)
-              inner_w, inner_h = max(1, w - pad * 2), max(1, h - pad * 2)
-              canvas = Image.new("RGBA", (w, h), (7, 8, 12, 255))
-              fitted = base_rgba.convert("RGBA").resize((inner_w, inner_h), Image.Resampling.LANCZOS)
-              canvas.paste(fitted, (pad, pad), fitted)
-              merged = Image.alpha_composite(canvas, frame_rgba.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS))
-              mask = Image.new("L", (w, h), 0)
-              ImageDraw.Draw(mask).rounded_rectangle([0, 0, w, h], radius=max(12, int(min(w, h) * 0.22)), fill=255)
-              merged.putalpha(mask)
-              return merged
 
           def _compose_icon_with_frame(base_rgba: Image.Image, frame_pool, rng_obj, style_idx: int) -> Image.Image:
               w, h = base_rgba.size
@@ -632,21 +509,12 @@ jobs:
                   try:
                       with Image.open(cand) as f_im:
                           f_im.load()
-                          frame_rgba = f_im.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
-                          alpha_extrema = frame_rgba.getchannel("A").getextrema()
-                          if alpha_extrema == (255, 255):
-                              print(f"Frame warn ({cand.name}): opaque image, using border overlay")
-                              thick_frame = _build_gd_overlay(w, h, style_idx)
-                          else:
-                              thick_frame = _thicken_neon_frame_adaptive(frame_rgba, spread_ratio=0.08)
-                          print(f"Frame used: {cand.name} ({w}x{h})")
-                          return _fit_cover_inside_frame(base_rgba, thick_frame, inset_ratio=0.11)
-                  except Exception as e:
-                      print(f"Frame skip ({cand.name}): {e}")
+                          return Image.alpha_composite(base_rgba, f_im.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS))
+                  except Exception:
                       continue
-              print(f"Frame fallback: GD ({w}x{h})")
               with_grad = Image.alpha_composite(base_rgba, _build_outer_gradient_frame(w, h, ring_scale=0.46))
-              return _fit_cover_inside_frame(with_grad, _build_gd_overlay(w, h, style_idx), inset_ratio=0.11)
+              return Image.alpha_composite(with_grad, _build_gd_overlay(w, h, style_idx))
+
           def _save_png_clean(img: Image.Image, dst: Path) -> bool:
               tmp = dst.with_suffix(".tmp.png")
               img.convert("RGBA").save(tmp, format="PNG", compress_level=6)
@@ -655,13 +523,6 @@ jobs:
                   return True
               tmp.unlink(missing_ok=True)
               return False
-
-          def _is_nearly_black(img: Image.Image) -> bool:
-              sm = img.convert("RGB").resize((16, 16), Image.Resampling.BILINEAR)
-              pixels = list(sm.getdata())
-              bright = sum(1 for r, g, b in pixels if (r + g + b) > 45)
-              return bright < 8
-
           with tempfile.TemporaryDirectory() as tmpdir:
               tmp_path = Path(tmpdir)
               with zipfile.ZipFile(ipa_path, "r") as zf:
@@ -680,8 +541,7 @@ jobs:
 
                   badge_src = next(
                       (
-                          p
-                          for p in (
+                          p for p in (
                               work / "badge_out/gd_credit_badge.png",
                               work / "frames_extracted/gd_credit_badge.png",
                               Path("assets/gd_credit_badge.png"),
@@ -690,123 +550,50 @@ jobs:
                       ),
                       None,
                   )
-                  if not badge_src:
-                      badge_src = next(
-                          (
-                              p
-                              for p in list((work / "frames_extracted").rglob("*badge*.png"))
-                              + list((work / "frames_extracted").rglob("*credit*.png"))
-                              + list(Path(".").rglob("*gd_credit_badge*.png"))
-                              if p.exists() and p.stat().st_size > 0
-                          ),
-                          None,
-                      )
-                  if badge_src and badge_src.exists():
+                  if badge_src:
                       try:
-                          badge_im = _trim_outer_white_rim(Image.open(badge_src).convert("RGBA"))
+                          with Image.open(badge_src) as b_im:
+                              b_im.load()
+                              badge_rgba = b_im.convert("RGBA")
                           for fname in ("gd_credit_badge.png", "gd_credit_badge@2x.png", "gd_credit_badge@3x.png"):
-                              _save_png_clean(badge_im, app_dir / fname)
-                          print(f"Injected badge from {badge_src}")
+                              _save_png_clean(badge_rgba, app_dir / fname)
+                          print(f"Injected credit badge from {badge_src}")
                       except Exception as e:
                           print(f"Badge skip: {e}")
 
                   plist_path = app_dir / "Info.plist"
                   plist_data = plistlib.load(plist_path.open("rb")) if plist_path.exists() else {}
                   original_name = (plist_data.get("CFBundleDisplayName") or plist_data.get("CFBundleName") or app_dir.stem).strip()
-                  clean_name = (custom_game_name or original_name).strip()
-                  for tag in (" BY GAMEDONG", " PORT BY GAMEDONG", " BY..."):
-                      if clean_name.upper().endswith(tag):
-                          clean_name = clean_name[: -len(tag)].strip()
+                  base_name = custom_game_name or original_name
+                  new_name = base_name if base_name.upper().endswith(suffix.strip().upper()) else f"{base_name}{suffix}"
                   if plist_path.exists():
-                      plist_data["CFBundleDisplayName"] = clean_name
-                      plist_data["CFBundleName"] = clean_name
+                      plist_data["CFBundleDisplayName"] = new_name
+                      plist_data["CFBundleName"] = new_name
 
-                  rng = random.Random(f"{clean_name}_{tid}")
+                  rng = random.Random(f"{base_name}_{tid}")
                   style_idx = rng.randint(1, 6)
                   frame_pool = _list_frame_candidates(work)
-                  print(f"Frame pool count: {len(frame_pool)}")
-                  icon_specs = [
-                      ("AppIcon-20@2x.png", 40),
-                      ("AppIcon-20@3x.png", 60),
-                      ("AppIcon-29@2x.png", 58),
-                      ("AppIcon-29@3x.png", 87),
-                      ("AppIcon-40@2x.png", 80),
-                      ("AppIcon-40@3x.png", 120),
-                      ("AppIcon60x60@2x.png", 120),
-                      ("AppIcon60x60@3x.png", 180),
-                      ("AppIcon76x76@2x~ipad.png", 152),
-                      ("AppIcon83.5x83.5@2x~ipad.png", 167),
-                      ("AppIcon1024.png", 1024),
-                  ]
+                  icon_specs = [("AppIcon-20@2x.png", 40), ("AppIcon-20@3x.png", 60), ("AppIcon-29@2x.png", 58), ("AppIcon-29@3x.png", 87), ("AppIcon-40@2x.png", 80), ("AppIcon-40@3x.png", 120), ("AppIcon60x60@2x.png", 120), ("AppIcon60x60@3x.png", 180), ("AppIcon76x76@2x~ipad.png", 152), ("AppIcon83.5x83.5@2x~ipad.png", 167), ("AppIcon1024.png", 1024)]
                   written = []
-                  valid_composed = []
-                  existing_icons = [
-                      x
-                      for x in app_dir.rglob("*.png")
-                      if ("appicon" in x.name.lower() or x.name.lower() == "icon.png")
-                      and not x.name.endswith(".tmp.png")
-                  ]
-                  for p in sorted(existing_icons, key=lambda x: x.stat().st_size, reverse=True):
+                  for p in [x for x in app_dir.rglob("*.png") if ("appicon" in x.name.lower() or x.name.lower() == "icon.png") and not x.name.endswith(".tmp.png")]:
                       try:
                           with Image.open(p) as im:
                               im.load()
-                              rgba = im.convert("RGBA")
-                              if _is_nearly_black(rgba):
-                                  p.unlink(missing_ok=True)
-                                  continue
-                              composed = _compose_icon_with_frame(rgba, frame_pool, rng, style_idx)
-                              if _save_png_clean(composed, p):
+                              if _save_png_clean(_compose_icon_with_frame(im.convert("RGBA"), frame_pool, rng, style_idx), p):
                                   written.append(p.stem)
-                                  valid_composed.append((p.stat().st_size, p))
                       except Exception:
                           pass
-
-                  master_icon = max(valid_composed, key=lambda t: t[0])[1] if valid_composed else None
-                  if not master_icon:
-                      master_icon = next(
-                          (
-                              c
-                              for r in (work / "saved_covers", app_dir)
-                              if r.exists()
-                              for c in r.rglob("*icon*.*")
-                              if c.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")
-                              and "appicon" not in c.name.lower()
-                          ),
-                          None,
-                      )
-
-                  written_set = set(written)
                   for fname, px in icon_specs:
                       out_icon = app_dir / fname
-                      if out_icon.stem in written_set:
-                          continue
-                      need_fill = not out_icon.exists() or out_icon.stat().st_size == 0
-                      if not need_fill:
-                          try:
-                              with Image.open(out_icon) as chk:
-                                  chk.load()
-                                  need_fill = _is_nearly_black(chk)
-                          except Exception:
-                              need_fill = True
-                      if need_fill:
-                          if master_icon and master_icon.exists():
-                              with Image.open(master_icon) as m_im:
-                                  m_im.load()
-                                  resized = m_im.convert("RGBA").resize((px, px), Image.Resampling.LANCZOS)
-                              if _save_png_clean(resized, out_icon):
-                                  written.append(out_icon.stem)
-                                  written_set.add(out_icon.stem)
-                          else:
-                              base = Image.new("RGBA", (px, px), (7, 8, 12, 255))
-                              if _save_png_clean(_compose_icon_with_frame(base, frame_pool, rng, style_idx), out_icon):
-                                  written.append(out_icon.stem)
-                                  written_set.add(out_icon.stem)
-
+                      if not out_icon.exists() or out_icon.stat().st_size == 0:
+                          cover = next((c for r in (work / "saved_covers", app_dir) if r.exists() for c in r.rglob("*icon*.*") if c.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and "appicon" not in c.name.lower()), None)
+                          base = Image.open(cover).convert("RGBA").resize((px, px), Image.Resampling.LANCZOS) if cover else Image.new("RGBA", (px, px), (7, 8, 12, 255))
+                          if _save_png_clean(_compose_icon_with_frame(base, frame_pool, rng, style_idx), out_icon):
+                              written.append(out_icon.stem)
                   if plist_path.exists():
                       plist_data.pop("CFBundleIconName", None)
                       plist_data["CFBundleIcons"] = {"CFBundlePrimaryIcon": {"CFBundleIconFiles": sorted({n for n in written if "ipad" not in n.lower() and "1024" not in n.lower()}) or ["AppIcon60x60@2x"]}}
-                      with plist_path.open("wb") as fp:
-                          plistlib.dump(plist_data, fp)
+                      plistlib.dump(plist_data, plist_path.open("wb"))
               repacked = work / "NxNative_repacked.ipa"
               with zipfile.ZipFile(repacked, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                   for item in sorted(tmp_path.rglob("*")):
@@ -827,13 +614,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          CLEAN_NAME="$(printf '%s' "$RAW_GAME_NAME" | sed -E 's/[\/\\:*?"<>|]+/-/g; s/^[[:space:]]+//; s/[[:space:]]+$//; s/ (BY|PORT BY) GAMEDONG$//I')"
+          CLEAN_NAME="$(printf '%s' "$RAW_GAME_NAME" | sed -E 's/[\/\\:*?"<>|]+/-/g; s/^[[:space:]]+//; s/[[:space:]]+$//')"
           if [[ -n "$CLEAN_NAME" ]]; then
-            IPA_FILE_NAME="${CLEAN_NAME} Port By GAMEDONG.ipa"
-            ART_NAME="${CLEAN_NAME}-${CHIP_TAG}-PortByGAMEDONG"
+            FULL_LABEL="$(printf '%s' "$CLEAN_NAME" | grep -qi 'BY GAMEDONG' && echo "$CLEAN_NAME" || echo "${CLEAN_NAME} BY GAMEDONG")"
+            IPA_FILE_NAME="${FULL_LABEL}.ipa"
+            ART_NAME="${CLEAN_NAME}-${CHIP_TAG}"
           else
-            IPA_FILE_NAME="NxNative Port By GAMEDONG.ipa"
-            ART_NAME="NxNative-IPA-${CHIP_TAG}-PortByGAMEDONG"
+            IPA_FILE_NAME="NxNative.ipa"
+            ART_NAME="NxNative-IPA-${CHIP_TAG}"
           fi
           SRC_IPA="$RUNNER_TEMP/NxNative.ipa"
           DST_IPA="$RUNNER_TEMP/${IPA_FILE_NAME}"
