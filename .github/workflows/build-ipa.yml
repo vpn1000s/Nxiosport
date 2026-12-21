@@ -12,7 +12,7 @@ on:
           - "A16 / M2 or older (BC fallback - nxnative-nobc)"
           - "A17 Pro / A18 / M3+ or newer (standard - nxnative)"
       game_name:
-        description: "Optional game display name (appends ' BY GAMEDONG' automatically)"
+        description: "Optional game display name (kept clean without trailing tags)"
         required: false
         type: string
         default: ""
@@ -363,17 +363,58 @@ jobs:
               if changed:
                   path.write_text("".join(out))
 
-          credit_swift = "// Port by GAMEDONG (no leading icon; #07080C / #00E5FF / #FF2E93)\n// Play credit: PLAY BY GAMEDONG\n"
+          badge_marker = "/* GD_CREDIT_BADGE_INJECTED */"
           for path in ios_root.rglob("*"):
               if path.suffix.lower() not in (".swift", ".m") or path.name in ("nvn_mtl.m", "DmGamepad.m"):
                   continue
-              text = path.read_text(errors="replace")
-              if "Play" in text or "play" in text:
-                  updated = text.replace('"Play"', '"PLAY BY GAMEDONG"').replace("'Play'", "'PLAY BY GAMEDONG'")
+              try:
+                  text = path.read_text(errors="replace")
+                  cleaned = (
+                      text.replace('"PLAY BY GAMEDONG"', '"Play"')
+                      .replace("'PLAY BY GAMEDONG'", "'Play'")
+                      .replace(" BY GAMEDONG", "")
+                  )
+                  updated = cleaned
+                  if "gd_credit_badge" not in updated and badge_marker not in updated:
+                      if path.suffix.lower() == ".swift" and "Image(" in updated:
+                          lines = updated.splitlines(keepends=True)
+                          out, injected = [], False
+                          for line in lines:
+                              st = line.lstrip()
+                              if not injected and ("Image(" in st or "cover" in st.lower() or "icon" in st.lower()) and "Spacer" not in st:
+                                  ind = line[: len(line) - len(st)]
+                                  out.append(
+                                      f'{ind}{badge_marker}\n'
+                                      f'{ind}if UIImage(named: "gd_credit_badge") != nil {{\n'
+                                      f'{ind}    Image("gd_credit_badge").resizable().scaledToFit().frame(maxWidth: 128, maxHeight: 32).padding(.bottom, 6)\n'
+                                      f'{ind}}}\n'
+                                  )
+                                  injected = True
+                              out.append(line)
+                          if injected:
+                              updated = "".join(out)
+                      elif path.suffix.lower() == ".m":
+                          anchor = re.search(r"(\[\w+\s+addSubview:\s*\w*(?:icon|cover)\w*\];)", updated, re.IGNORECASE)
+                          if anchor:
+                              stmt = anchor.group(1)
+                              pad = re.findall(r"(?m)^([ \t]*)" + re.escape(stmt.splitlines()[0].lstrip()), updated)
+                              ind = pad[0] if pad else "    "
+                              snippet = (
+                                  f"{ind}{badge_marker}\n"
+                                  f"{ind}UIImage *gdBadgeImg = [UIImage imageNamed:@\"gd_credit_badge\"];\n"
+                                  f"{ind}if (gdBadgeImg) {{\n"
+                                  f"{ind}    UIImageView *gdBadgeView = [[UIImageView alloc] initWithImage:gdBadgeImg];\n"
+                                  f"{ind}    gdBadgeView.contentMode = UIViewContentModeScaleAspectFit;\n"
+                                  f"{ind}    gdBadgeView.frame = CGRectMake(0, 0, 128, 32);\n"
+                                  f"{ind}    [{stmt.split()[0][1:]} addSubview:gdBadgeView];\n"
+                                  f"{ind}}}\n"
+                                  f"{stmt}"
+                              )
+                              updated = updated.replace(stmt, snippet, 1)
                   if updated != text:
-                      if credit_swift.strip() not in updated:
-                          updated = credit_swift + updated
                       path.write_text(updated)
+              except Exception as e:
+                  print(f"Skip patch on {path}: {e}")
           EOF
 
           python "$WORK/patch.py"
@@ -398,7 +439,6 @@ jobs:
           tid = (sys.argv[3] or "0100AD80208A8000").strip()
           preset = sys.argv[4]
           custom_game_name = (sys.argv[5] if len(sys.argv) > 5 else "").strip()
-          suffix = " BY GAMEDONG"
           mod_dir = work / "mod_extracted"
           has_mod = mod_dir.exists() and any(mod_dir.rglob("*"))
 
@@ -607,16 +647,33 @@ jobs:
                               target = app_dir / rel if any(p.name.lower() == "mods" for p in mod_dir.iterdir()) else app_dir / "mods" / tid / rel
                               target.parent.mkdir(parents=True, exist_ok=True)
                               shutil.copy2(item, target)
+
+                  badge_src = next(
+                      (p for p in (Path("assets/gd_credit_badge.png"), work / "frames_extracted/gd_credit_badge.png") if p.exists()),
+                      None,
+                  )
+                  if not badge_src:
+                      badge_src = next(Path(".").rglob("*gd_credit_badge*.png"), None)
+                  if badge_src and badge_src.exists():
+                      try:
+                          badge_im = _trim_outer_white_rim(Image.open(badge_src).convert("RGBA"))
+                          for fname in ("gd_credit_badge.png", "gd_credit_badge@2x.png", "gd_credit_badge@3x.png"):
+                              _save_png_clean(badge_im, app_dir / fname)
+                      except Exception as e:
+                          print(f"Badge skip: {e}")
+
                   plist_path = app_dir / "Info.plist"
                   plist_data = plistlib.load(plist_path.open("rb")) if plist_path.exists() else {}
                   original_name = (plist_data.get("CFBundleDisplayName") or plist_data.get("CFBundleName") or app_dir.stem).strip()
-                  base_name = custom_game_name or original_name
-                  new_name = base_name if base_name.upper().endswith(suffix.strip().upper()) else f"{base_name}{suffix}"
+                  clean_name = (custom_game_name or original_name).strip()
+                  for tag in (" BY GAMEDONG", " PORT BY GAMEDONG", " BY..."):
+                      if clean_name.upper().endswith(tag):
+                          clean_name = clean_name[: -len(tag)].strip()
                   if plist_path.exists():
-                      plist_data["CFBundleDisplayName"] = new_name
-                      plist_data["CFBundleName"] = new_name
+                      plist_data["CFBundleDisplayName"] = clean_name
+                      plist_data["CFBundleName"] = clean_name
 
-                  rng = random.Random(f"{base_name}_{tid}")
+                  rng = random.Random(f"{clean_name}_{tid}")
                   style_idx = rng.randint(1, 6)
                   frame_pool = _list_frame_candidates(work)
                   icon_specs = [("AppIcon-20@2x.png", 40), ("AppIcon-20@3x.png", 60), ("AppIcon-29@2x.png", 58), ("AppIcon-29@3x.png", 87), ("AppIcon-40@2x.png", 80), ("AppIcon-40@3x.png", 120), ("AppIcon60x60@2x.png", 120), ("AppIcon60x60@3x.png", 180), ("AppIcon76x76@2x~ipad.png", 152), ("AppIcon83.5x83.5@2x~ipad.png", 167), ("AppIcon1024.png", 1024)]
@@ -639,7 +696,8 @@ jobs:
                   if plist_path.exists():
                       plist_data.pop("CFBundleIconName", None)
                       plist_data["CFBundleIcons"] = {"CFBundlePrimaryIcon": {"CFBundleIconFiles": sorted({n for n in written if "ipad" not in n.lower() and "1024" not in n.lower()}) or ["AppIcon60x60@2x"]}}
-                      plistlib.dump(plist_data, plist_path.open("wb"))
+                      with plist_path.open("wb") as fp:
+                          plistlib.dump(plist_data, fp)
               repacked = work / "NxNative_repacked.ipa"
               with zipfile.ZipFile(repacked, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                   for item in sorted(tmp_path.rglob("*")):
@@ -660,14 +718,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          CLEAN_NAME="$(printf '%s' "$RAW_GAME_NAME" | sed -E 's/[\/\\:*?"<>|]+/-/g; s/^[[:space:]]+//; s/[[:space:]]+$//')"
+          CLEAN_NAME="$(printf '%s' "$RAW_GAME_NAME" | sed -E 's/[\/\\:*?"<>|]+/-/g; s/^[[:space:]]+//; s/[[:space:]]+$//; s/ (BY|PORT BY) GAMEDONG$//I')"
           if [[ -n "$CLEAN_NAME" ]]; then
-            FULL_LABEL="$(printf '%s' "$CLEAN_NAME" | grep -qi 'BY GAMEDONG' && echo "$CLEAN_NAME" || echo "${CLEAN_NAME} BY GAMEDONG")"
-            IPA_FILE_NAME="${FULL_LABEL}.ipa"
-            ART_NAME="${CLEAN_NAME}-${CHIP_TAG}"
+            IPA_FILE_NAME="${CLEAN_NAME} Port By GAMEDONG.ipa"
+            ART_NAME="${CLEAN_NAME}-${CHIP_TAG}-PortByGAMEDONG"
           else
-            IPA_FILE_NAME="NxNative.ipa"
-            ART_NAME="NxNative-IPA-${CHIP_TAG}"
+            IPA_FILE_NAME="NxNative Port By GAMEDONG.ipa"
+            ART_NAME="NxNative-IPA-${CHIP_TAG}-PortByGAMEDONG"
           fi
           SRC_IPA="$RUNNER_TEMP/NxNative.ipa"
           DST_IPA="$RUNNER_TEMP/${IPA_FILE_NAME}"
